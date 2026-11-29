@@ -9,7 +9,8 @@ import { initHospitals } from './data/hospitals';
 import './App.css';
 
 /* ── Lazy-loaded pages for code splitting ── */
-const Home             = lazy(() => import('./pages/Home'));
+const homeModulePromise = typeof window !== 'undefined' && window.location.pathname === '/' ? import('./pages/Home') : null;
+const Home             = lazy(() => homeModulePromise || import('./pages/Home'));
 const Login            = lazy(() => import('./pages/Login'));
 const RegisterHospital = lazy(() => import('./pages/RegisterHospital'));
 const DashboardLayout  = lazy(() => import('./layouts/DashboardLayout'));
@@ -54,7 +55,7 @@ const PageLoader = () => (
 );
 
 function App() {
-  const [isAppReady, setIsAppReady] = useState(false);
+  const [isAppReady, setIsAppReady] = useState(() => typeof window !== 'undefined' && window.location.pathname === '/');
 
   useEffect(() => {
     initHospitals().then(() => {

@@ -4,9 +4,17 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
+    <title>Jeevan Setu — OrganShield</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/heart3d_night_draco.glb" />
+    <link rel="preload" as="fetch" crossorigin="anonymous" href="/draco/draco_decoder.wasm" />
+    <script>
+      window.ModelViewerElement = window.ModelViewerElement || {};
+      window.ModelViewerElement.dracoDecoderLocation = '/draco/';
+    </script>
   </head>
-  <body>
+  <body style="background-color: #04080F;">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
