@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from 'react-
 import L from 'leaflet';
 import { Navigation } from 'lucide-react';
 import { useSimulatorContext } from '../../../context/SimulatorContext';
-import { getHospitalByName, getCityCoordinates } from '../../../data/hospitals';
+import { getHospitalByName, getCityCoordinates, getKnownHospitalCoordinates } from '../../../data/hospitals';
 import { useLiveRoutePipeline, haversineDistanceKm, isValidLatLng } from '../../../hooks/useLiveRoutePipeline';
 
 // ─── Organ cold-ischemia hours (mirrors backend organDefaults.js) ──────────────
@@ -562,6 +562,10 @@ const InteractiveLiveMap = ({
     }
     if (hospitalData && isValidLatLng(hospitalData.lat, hospitalData.lng)) {
       return { lat: Number(hospitalData.lat), lng: Number(hospitalData.lng), name: hospitalData.name || name || 'Hospital', exact: true };
+    }
+    const knownCoords = getKnownHospitalCoordinates(name, addrStr);
+    if (knownCoords) {
+      return { lat: knownCoords.lat, lng: knownCoords.lng, name: name || 'Hospital', exact: true };
     }
     const found = lookupHospitalByFuzzyName(name);
     if (found && isValidLatLng(found.lat, found.lng)) {

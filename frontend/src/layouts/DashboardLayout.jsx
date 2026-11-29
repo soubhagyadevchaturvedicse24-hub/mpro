@@ -285,7 +285,7 @@ const DashboardLayout = () => {
             <div style={{ display: 'flex', gap: '8px' }}>
               {!sim.running ? (
                 <button 
-                  onClick={sim.start}
+                  onClick={() => sim.start()}
                   style={{
                     flex: 1,
                     display: 'flex',

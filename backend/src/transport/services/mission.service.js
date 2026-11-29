@@ -24,9 +24,12 @@ export const createMission = async (missionData, actorId) => {
   missionData.boxId = box._id;
 
   // Resolve hospital names → ObjectIDs if strings were passed from the frontend
+  let originDoc = null;
   if (missionData.originHospitalName && !missionData.originHospital) {
-    const origin = await Hospital.findOne({ name: new RegExp(missionData.originHospitalName, 'i') });
-    if (origin) missionData.originHospital = origin._id;
+    originDoc = await Hospital.findOne({ name: new RegExp(missionData.originHospitalName, 'i') });
+    if (originDoc) missionData.originHospital = originDoc._id;
+  } else if (missionData.originHospital) {
+    originDoc = await Hospital.findById(missionData.originHospital).catch(() => null);
   }
   if (missionData.destinationHospitalName && !missionData.destinationHospital) {
     const dest = await Hospital.findOne({ name: new RegExp(missionData.destinationHospitalName, 'i') });
@@ -35,13 +38,17 @@ export const createMission = async (missionData, actorId) => {
 
   // If hospitals still not resolved, try to find any existing hospital as fallback
   if (!missionData.originHospital) {
-    const anyHosp = await Hospital.findOne({ status: { $in: ['ACTIVE', 'APPROVED'] } });
-    if (anyHosp) missionData.originHospital = anyHosp._id;
+    originDoc = await Hospital.findOne({ status: { $in: ['ACTIVE', 'APPROVED'] } });
+    if (originDoc) missionData.originHospital = originDoc._id;
   }
   if (!missionData.destinationHospital) {
     const anyHosp = await Hospital.findOne({ status: { $in: ['ACTIVE', 'APPROVED'] } });
     if (anyHosp) missionData.destinationHospital = anyHosp._id;
   }
+
+  const initialCoords = originDoc?.geoLocation?.coordinates?.length === 2
+    ? originDoc.geoLocation.coordinates
+    : [77.2090, 28.5659];
 
   const mission = new TransportMission({
     ...missionData,
@@ -51,7 +58,7 @@ export const createMission = async (missionData, actorId) => {
       action: 'MISSION_CREATED',
       location: {
         type: 'Point',
-        coordinates: [77.2090, 28.5659] // Default coordinates to AIIMS Delhi
+        coordinates: initialCoords
       }
     }],
   });

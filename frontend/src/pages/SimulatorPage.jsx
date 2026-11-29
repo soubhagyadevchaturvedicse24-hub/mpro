@@ -569,7 +569,7 @@ const SimulatorPage = () => {
             <span style={{ fontWeight: 700, fontSize: '0.85rem', color: '#f8fafc' }}>Live IoT Controls</span>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px' }}>
               {!sim.running ? (
-                <button onClick={sim.start}
+                <button onClick={() => sim.start()}
                   style={{ background: '#10b981', border: 'none', borderRadius: '7px', padding: '5px 12px', color: '#0f172a', fontWeight: 700, fontSize: '0.72rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
                   <Play size={11} fill="#0f172a" /> Start
                 </button>

@@ -98,6 +98,15 @@ export const publicRegisterSchema = z.object({
   transplantCapabilities: z.array(z.enum([
     'KIDNEY', 'LIVER', 'HEART', 'LUNG', 'CORNEA', 'PANCREAS', 'INTESTINE',
   ])).optional().default([]),
+
+  // Geo (optional)
+  geoLocation: z.object({
+    type: z.literal('Point').optional().default('Point'),
+    coordinates: z.tuple([
+      z.number().min(-180).max(180),
+      z.number().min(-90).max(90),
+    ]).optional(),
+  }).optional(),
 });
 
 // ── Admin CRUD schema (authenticated, same structure minus credentials) ───────

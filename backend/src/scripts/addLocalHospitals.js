@@ -1,5 +1,8 @@
 /**
- * Quick script to add SSIPMT and SSTC hospitals + their user accounts to MongoDB.
+ * Script to register Chhattisgarh regional hospitals (SSIPMT, SSTC, AIIMS Raipur,
+ * JLN Hospital & Research Centre Bhilai, and Apollo BSR Hospitals Bhilai) +
+ * their active coordinator accounts + ECC P-256 identity keys in MongoDB.
+ *
  * Run with: node src/scripts/addLocalHospitals.js
  */
 import dotenv from 'dotenv';
@@ -7,12 +10,12 @@ dotenv.config();
 import { connectDB } from '../config/db.js';
 import Hospital from '../models/Hospital.js';
 import User from '../models/User.js';
+import { generateAndEncryptKeyPair } from '../utils/eccKeyPair.util.js';
 
 (async () => {
   await connectDB();
   console.log('✅ Connected to MongoDB');
 
-  // Find the platform admin to set as creator
   const admin = await User.findOne({ role: 'PLATFORM_ADMIN' });
   if (!admin) {
     console.error('❌ No PLATFORM_ADMIN found. Run seed.js first.');
@@ -31,9 +34,11 @@ import User from '../models/User.js';
       city:        'Raipur',
       state:       'Chhattisgarh',
       pincode:     '492015',
-      coordinates: [81.6296, 21.2514],   // [lng, lat]
+      coordinates: [81.6296, 21.2514],
       license:     'LIC-CG-SSIPMT-01',
       reg:         'REG-SSIPMT-01',
+      type:        'PRIVATE',
+      capabilities:['KIDNEY'],
     },
     {
       code:        'HOS-RGR-SSTC',
@@ -49,18 +54,81 @@ import User from '../models/User.js';
       coordinates: [81.4285, 21.2090],
       license:     'LIC-CG-SSTC-01',
       reg:         'REG-SSTC-01',
+      type:        'PRIVATE',
+      capabilities:['KIDNEY'],
+    },
+    {
+      code:        'HOS-RAI-AIIMS',
+      name:        'AIIMS Raipur',
+      shortName:   'AIIMS Raipur',
+      tradeName:   'All India Institute of Medical Sciences, Raipur',
+      email:       'transplant@aiimsraipur.edu.in',
+      password:    'AiimsRaipur@2026',
+      phone:       '7712572240',
+      street:      'Tatibandh, G.E. Road',
+      city:        'Raipur',
+      state:       'Chhattisgarh',
+      pincode:     '492099',
+      coordinates: [81.5789, 21.2561],   // [lng, lat] Tatibandh, GE Road, Raipur
+      license:     'LIC-CG-AIIMS-01',
+      reg:         'REG-CG-AIIMS-01',
+      type:        'GOVERNMENT',
+      capabilities:['KIDNEY', 'LIVER', 'HEART', 'CORNEA'],
+    },
+    {
+      code:        'HOS-BHL-JLN09',
+      name:        'JLN Hospital & Research Centre Bhilai',
+      shortName:   'JLN Bhilai',
+      tradeName:   'Jawaharlal Nehru Hospital and Research Centre, Sector 9',
+      email:       'transplant@jlnbhilai.in',
+      password:    'JlnBhilai@2026',
+      phone:       '7882223456',
+      street:      'Hospital Sector, Sector 9',
+      city:        'Bhilai',
+      state:       'Chhattisgarh',
+      pincode:     '490009',
+      coordinates: [81.3154, 21.1887],   // [lng, lat] Sector 9, Bhilai
+      license:     'LIC-CG-JLN-09',
+      reg:         'REG-CG-JLN-09',
+      type:        'AUTONOMOUS',
+      capabilities:['KIDNEY', 'LIVER', 'HEART', 'CORNEA'],
+    },
+    {
+      code:        'HOS-BHL-BSR01',
+      name:        'Apollo BSR Hospitals Bhilai',
+      shortName:   'Apollo BSR',
+      tradeName:   'Apollo BSR Superspeciality Hospital, Bhilai',
+      email:       'transplant@apollobsrbhilai.in',
+      password:    'ApolloBsr@2026',
+      phone:       '7884085000',
+      street:      'Junwani Road, Smriti Nagar',
+      city:        'Bhilai',
+      state:       'Chhattisgarh',
+      pincode:     '490020',
+      coordinates: [81.3233, 21.2162],   // [lng, lat] Junwani Rd, Smriti Nagar, Bhilai
+      license:     'LIC-CG-BSR-01',
+      reg:         'REG-CG-BSR-01',
+      type:        'PRIVATE',
+      capabilities:['KIDNEY', 'LIVER', 'HEART'],
     },
   ];
 
   for (const h of hospitals) {
-    // Upsert Hospital
-    const existing = await Hospital.findOne({ hospitalCode: h.code });
-    if (existing) {
-      console.log(`⚠️  Hospital already exists: ${h.name}`);
+    let hospDoc = await Hospital.findOne({ $or: [{ hospitalCode: h.code }, { name: h.name }] });
+    if (hospDoc) {
+      if (!hospDoc.geoLocation?.coordinates?.length) {
+        hospDoc.geoLocation = { type: 'Point', coordinates: h.coordinates };
+        await hospDoc.save();
+        console.log(`✅ Backfilled coordinates for: ${h.name}`);
+      } else {
+        console.log(`⚠️  Hospital already exists: ${h.name}`);
+      }
     } else {
-      await Hospital.create({
+      const { publicKeyPem, encryptedPrivateKey, algorithm } = generateAndEncryptKeyPair();
+      hospDoc = await Hospital.create({
         hospitalCode:           h.code,
         name:                   h.name,
+        tradeName:              h.tradeName || null,
         licenseNumber:          h.license,
         licenseExpiry:          new Date('2032-01-01'),
         status:                 'ACTIVE',
@@ -68,39 +136,63 @@ import User from '../models/User.js';
         state:                  h.state,
         geoLocation:            { type: 'Point', coordinates: h.coordinates },
         createdBy:              admin._id,
+        approvedBy:             admin._id,
+        approvedAt:             new Date(),
         contact:                { email: h.email, phone: h.phone },
-        address:                { street: h.street, city: h.city, state: h.state, pincode: h.pincode },
-        hospitalType:           'PRIVATE',
-        legalDetails:           { registrationNumber: h.reg },
-        transplantCapabilities: ['KIDNEY'],
+        address:                { street: h.street, city: h.city, state: h.state, pincode: h.pincode, country: 'India' },
+        hospitalType:           h.type || 'PRIVATE',
+        legalDetails:           { registrationNumber: h.reg, licenseNumber: h.license },
+        thota: {
+          isRegistered:         true,
+          regNumber:            `THOTA-${h.reg}`,
+          issuingAuthority:     'NOTTO / SOTTO Chhattisgarh',
+          validUntil:           new Date('2032-01-01'),
+          authTypes:            ['RETRIEVAL', 'TRANSPLANT'],
+          approvedOrgans:       h.capabilities || ['KIDNEY'],
+        },
+        transplantCapabilities: h.capabilities || ['KIDNEY'],
+        identity: {
+          publicKeyPem,
+          encryptedPrivateKeyPem: encryptedPrivateKey,
+          keyGeneratedAt:         new Date(),
+          keyAlgorithm:           algorithm,
+        },
       });
-      console.log(`✅ Hospital created: ${h.name}`);
+      console.log(`✅ Hospital created: ${h.name} (${h.coordinates[1]}, ${h.coordinates[0]})`);
     }
 
-    // Upsert User account
     const existingUser = await User.findOne({ email: h.email });
     if (existingUser) {
+      let dirty = false;
+      if (!existingUser.hospitalId || existingUser.hospitalName !== hospDoc.name) {
+        existingUser.hospitalId   = hospDoc._id;
+        existingUser.hospitalName = hospDoc.name;
+        dirty = true;
+      }
+      if (dirty) await existingUser.save();
       console.log(`⚠️  User already exists: ${h.email}`);
     } else {
       await User.create({
-        email:       h.email,
-        password:    h.password,
-        displayName: `${h.shortName} Coordinator`,
-        role:        'HOSPITAL_COORDINATOR',
-        status:      'ACTIVE',
+        email:        h.email,
+        password:     h.password,
+        displayName:  `${h.shortName} Coordinator`,
+        role:         'HOSPITAL_COORDINATOR',
+        status:       'ACTIVE',
+        hospitalId:   hospDoc._id,
+        hospitalName: hospDoc.name,
       });
       console.log(`✅ User created: ${h.email} / ${h.password}`);
     }
   }
 
   console.log('\n🎉 Done! Credentials summary:');
-  console.log('┌────────────┬──────────────────────────┬─────────────────┐');
-  console.log('│ Hospital   │ Email                    │ Password        │');
-  console.log('├────────────┼──────────────────────────┼─────────────────┤');
+  console.log('┌──────────────┬──────────────────────────────┬──────────────────┐');
+  console.log('│ Hospital     │ Email                        │ Password         │');
+  console.log('├──────────────┼──────────────────────────────┼──────────────────┤');
   for (const h of hospitals) {
-    console.log(`│ ${h.shortName.padEnd(10)} │ ${h.email.padEnd(24)} │ ${h.password.padEnd(15)} │`);
+    console.log(`│ ${h.shortName.padEnd(12)} │ ${h.email.padEnd(28)} │ ${h.password.padEnd(16)} │`);
   }
-  console.log('└────────────┴──────────────────────────┴─────────────────┘');
+  console.log('└──────────────┴──────────────────────────────┴──────────────────┘');
 
   process.exit(0);
 })();

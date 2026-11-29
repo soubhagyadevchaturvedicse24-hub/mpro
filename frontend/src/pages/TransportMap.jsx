@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -12,6 +12,7 @@ import { getMissions, getLiveMission } from '../services/api';
 import { useSocket } from '../context/SocketContext';
 import { useSimulatorContext } from '../context/SimulatorContext';
 import { useLiveRoutePipeline } from '../hooks/useLiveRoutePipeline';
+import { getHospitalByName, getKnownHospitalCoordinates } from '../data/hospitals';
 import styles from './TransportMap.module.css';
 
 // ═══════════════════════════════════════════════════
@@ -105,14 +106,18 @@ const HospitalIcon = (color) => new L.DivIcon({
 /* Auto-fit map bounds to include origin, destination, and current position */
 const MapBounds = ({ points }) => {
   const map = useMap();
+  const lastKeyRef = useRef('');
   useEffect(() => {
     if (points && points.length > 0) {
-      const valid = points.filter(p => p[0] !== 0 || p[1] !== 0);
+      const valid = points.filter(p => p && (p[0] !== 0 || p[1] !== 0));
+      const key = valid.slice(0, 2).map(p => `${p[0].toFixed(3)},${p[1].toFixed(3)}`).join('|');
+      if (!key || key === lastKeyRef.current) return;
+      lastKeyRef.current = key;
       if (valid.length > 1) {
         const bounds = L.latLngBounds(valid);
-        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 8, animate: true, duration: 1 });
+        map.fitBounds(bounds, { padding: [55, 55], maxZoom: 14, animate: true, duration: 0.9 });
       } else if (valid.length === 1) {
-        map.setView(valid[0], 6, { animate: true, duration: 1 });
+        map.setView(valid[0], 11, { animate: true, duration: 0.9 });
       }
     }
   }, [points, map]);
@@ -180,7 +185,7 @@ const SimulatorOverlay = ({ onClose }) => {
           {/* Start/Stop/Reset buttons */}
           <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
             {!sim.running ? (
-              <button className={`${styles.simBtn} ${styles.simBtnStart}`} onClick={sim.start}>
+              <button className={`${styles.simBtn} ${styles.simBtnStart}`} onClick={() => sim.start()}>
                 <Play size={12} fill="#0f172a" /> Start Telemetry
               </button>
             ) : (
@@ -487,17 +492,25 @@ const TransportMap = () => {
     health.status === 'CRITICAL' ? 'var(--status-critical)' :
     health.status === 'WARNING'  ? 'var(--status-warning)'  : 'var(--status-online)';
 
-  const origin = mission?.originHospital ? {
-    name: safeStr(mission.originHospital.name, 'Origin Hospital'),
-    lat: mission.originHospital.geoLocation?.coordinates?.[1] || 0,
-    lng: mission.originHospital.geoLocation?.coordinates?.[0] || 0,
-  } : null;
+  const origin = useMemo(() => {
+    const hospObj = mission?.originHospital;
+    if (!hospObj) return null;
+    const hName = safeStr(hospObj.name, 'Origin Hospital');
+    const known = getKnownHospitalCoordinates(hName, hospObj.address) || getHospitalByName(hName);
+    const lat = hospObj.geoLocation?.coordinates?.[1] || hospObj.lat || known?.lat || 0;
+    const lng = hospObj.geoLocation?.coordinates?.[0] || hospObj.lng || known?.lng || 0;
+    return { name: hName, lat, lng };
+  }, [mission?.originHospital]);
 
-  const dest = mission?.destinationHospital ? {
-    name: safeStr(mission.destinationHospital.name, 'Destination Hospital'),
-    lat: mission.destinationHospital.geoLocation?.coordinates?.[1] || 0,
-    lng: mission.destinationHospital.geoLocation?.coordinates?.[0] || 0,
-  } : null;
+  const dest = useMemo(() => {
+    const hospObj = mission?.destinationHospital;
+    if (!hospObj) return null;
+    const hName = safeStr(hospObj.name, 'Destination Hospital');
+    const known = getKnownHospitalCoordinates(hName, hospObj.address) || getHospitalByName(hName);
+    const lat = hospObj.geoLocation?.coordinates?.[1] || hospObj.lat || known?.lat || 0;
+    const lng = hospObj.geoLocation?.coordinates?.[0] || hospObj.lng || known?.lng || 0;
+    return { name: hName, lat, lng };
+  }, [mission?.destinationHospital]);
 
   // Map points for bounds fitting
   const boundsPoints = [
@@ -506,6 +519,21 @@ const TransportMap = () => {
     mission && [currentLocation.lat, currentLocation.lng],
   ].filter(Boolean);
 
+  const setSimMissionContext = sim?.setMissionContext;
+
+  // Keep SimulatorContext locked onto currently selected mission route
+  useEffect(() => {
+    if (mission && setSimMissionContext && origin?.lat && dest?.lat) {
+      setSimMissionContext(
+        mission.missionId || mission._id,
+        mission.organType || 'KIDNEY',
+        mission.boxId?.boxId || mission.boxId?.deviceId || mission.boxId,
+        origin,
+        dest
+      );
+    }
+  }, [mission, origin, dest, setSimMissionContext]);
+
   // Smooth Live 3-Point Route Pipeline
   const {
     displayPos,
@@ -513,10 +541,10 @@ const TransportMap = () => {
     traveledPath,
     remainingPath,
   } = useLiveRoutePipeline({
-    origin: origin || { lat: 21.1348, lng: 81.6686 },
-    destination: dest || { lat: 21.2330, lng: 81.6360 },
+    origin: origin || { lat: 21.2561, lng: 81.5789 },
+    destination: dest || { lat: 21.1887, lng: 81.3154 },
     rawLivePos: currentLocation,
-    lerpDuration: 2000,
+    lerpDuration: 2900,
   });
 
   // ─── Render: Loading ───

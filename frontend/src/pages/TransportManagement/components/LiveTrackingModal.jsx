@@ -54,7 +54,9 @@ const formatDurationText = (minutes) => {
 
 const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveTelemetry }) => {
   const { isDayMode } = useTheme();
-  const { telemetry } = useSimulatorContext() || {};
+  const sim = useSimulatorContext();
+  const telemetry = sim?.telemetry;
+  const setSimMissionContext = sim?.setMissionContext;
   const [refreshCountdown, setRefreshCountdown] = useState(30);
   const [lastUpdatedTime, setLastUpdatedTime] = useState(formatTimestamp);
   const [isOffline, setIsOffline] = useState(false);
@@ -103,6 +105,18 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
     firmwareVersion: 'Simulator',
     source:          'simulator',
   } : null);
+
+  // Lock simulator context onto this modal's exact origin/destination hospitals when open
+  useEffect(() => {
+    if (!isOpen || !transportData || !setSimMissionContext) return;
+    setSimMissionContext(
+      transportData.id || transportData.missionId,
+      transportData.organType || 'KIDNEY',
+      transportData.iotBoxId,
+      transportData.originHospital,
+      transportData.destinationHospital
+    );
+  }, [isOpen, transportData, setSimMissionContext]);
 
   // Escape key closes modal cleanly
   useEffect(() => {

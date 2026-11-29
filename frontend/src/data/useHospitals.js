@@ -7,7 +7,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { getHospitals } from '../services/api';
-import { getCityCoordinates, getRegisteredHospitalsFromStorage } from './hospitals';
+import { getCityCoordinates, getKnownHospitalCoordinates, getRegisteredHospitalsFromStorage } from './hospitals';
 
 let _cache = null;
 let _listeners = [];
@@ -28,8 +28,10 @@ const fetchAndCache = async () => {
     }
 
     const mapped = raw.map((h, idx) => {
+      const name = h.name || h.hospitalLegalName || h.displayName || 'Unknown Hospital';
       const city = h.city || h.address?.city || h.district || h.state || 'Delhi';
-      const coords = getCityCoordinates(city);
+      const known = getKnownHospitalCoordinates(name, h.address);
+      const coords = known || getCityCoordinates(city);
       const addressStr = typeof h.address === 'string'
         ? h.address
         : [h.address?.street, h.address?.city, h.address?.state, h.address?.pincode]
@@ -40,7 +42,7 @@ const fetchAndCache = async () => {
       return {
         id:      idStr,
         _id:     idStr,
-        name:    h.name || h.hospitalLegalName || h.displayName || 'Unknown Hospital',
+        name,
         address: addressStr,
         lat:     h.lat || h.geoLocation?.coordinates?.[1] || h.location?.lat  || h.address?.lat  || coords.lat,
         lng:     h.lng || h.geoLocation?.coordinates?.[0] || h.location?.lng  || h.address?.lng  || coords.lng,

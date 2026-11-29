@@ -5,6 +5,28 @@ import { useTheme } from '../../../context/ThemeContext';
 import { getHospitalByName } from '../../../data/hospitals';
 import { useHospitals } from '../../../data/useHospitals';
 
+const calcRouteEstimate = (origHosp, destHosp) => {
+  const lat1 = origHosp?.lat ?? origHosp?.geoLocation?.coordinates?.[1];
+  const lng1 = origHosp?.lng ?? origHosp?.geoLocation?.coordinates?.[0];
+  const lat2 = destHosp?.lat ?? destHosp?.geoLocation?.coordinates?.[1];
+  const lng2 = destHosp?.lng ?? destHosp?.geoLocation?.coordinates?.[0];
+  if (!lat1 || !lng1 || !lat2 || !lng2) return { distance: '18.2 km', duration: '35 mins' };
+
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  const straightKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const roadKm = Math.max(0.5, straightKm * 1.28);
+  const totalMins = Math.max(5, Math.round((roadKm / 48) * 60));
+  const durText = totalMins >= 60
+    ? `${Math.floor(totalMins / 60)}h ${totalMins % 60}m`
+    : `${totalMins} mins`;
+  return { distance: `${roadKm.toFixed(1)} km`, duration: durText };
+};
+
 const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital, scheduledItems = [] }) => {
   const sim = useSimulatorContext();
   const { isDayMode } = useTheme();
@@ -70,6 +92,7 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
         const newDest = isDestValid ? prev.destination : second.name;
         const destHosp = allHospitals.find(h => h.name === newDest) || second;
         const newDestAddress = typeof destHosp.address === 'string' ? destHosp.address : (destHosp.address?.street || '');
+        const est = calcRouteEstimate(originHosp, destHosp);
 
         return {
           ...prev,
@@ -77,6 +100,8 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
           originAddress: newOriginAddress,
           destination: newDest,
           destinationAddress: newDestAddress,
+          distance: est.distance,
+          duration: est.duration,
         };
       });
     }
@@ -85,14 +110,41 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
 
   if (!isOpen) return null;
 
+  const resolveHospObj = (hospName) => {
+    return allHospitals.find(h => h.name === hospName) || getHospitalByName(hospName) || null;
+  };
+
+  const getSafeAddr = (hosp) => {
+    if (!hosp) return 'Hospital Campus';
+    if (typeof hosp.address === 'string') return hosp.address;
+    return [hosp.address?.street, hosp.address?.city, hosp.address?.state, hosp.address?.pincode]
+      .filter(Boolean).join(', ') || 'Hospital Campus';
+  };
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (name === 'origin') {
-      const hosp = getHospitalByName(value);
-      setFormData(prev => ({ ...prev, origin: value, originAddress: hosp.address }));
+      const origHosp = resolveHospObj(value);
+      const destHosp = resolveHospObj(formData.destination);
+      const est = calcRouteEstimate(origHosp, destHosp);
+      setFormData(prev => ({
+        ...prev,
+        origin: value,
+        originAddress: getSafeAddr(origHosp),
+        distance: est.distance,
+        duration: est.duration,
+      }));
     } else if (name === 'destination') {
-      const hosp = getHospitalByName(value);
-      setFormData(prev => ({ ...prev, destination: value, destinationAddress: hosp.address }));
+      const origHosp = resolveHospObj(formData.origin);
+      const destHosp = resolveHospObj(value);
+      const est = calcRouteEstimate(origHosp, destHosp);
+      setFormData(prev => ({
+        ...prev,
+        destination: value,
+        destinationAddress: getSafeAddr(destHosp),
+        distance: est.distance,
+        duration: est.duration,
+      }));
     } else {
       setFormData(prev => ({ ...prev, [name]: value }));
     }
@@ -144,6 +196,7 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
     const first  = fresh[0];
     const second = fresh.find(h => h.name !== first?.name) || fresh[0];
     const getAddr = (h) => typeof h?.address === 'string' ? h.address : (h?.address?.street || '');
+    const est = calcRouteEstimate(first, second);
 
     setFormData({
       patientName: 'CONFIDENTIAL',
@@ -161,8 +214,8 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
       destination: second?.name || '',
       destinationAddress: getAddr(second),
       priority: 'Critical',
-      distance: '18.2 km',
-      duration: '35 mins',
+      distance: est.distance,
+      duration: est.duration,
       iotBoxId: 'IOT-' + Math.floor(70000 + Math.random() * 9000),
       rfidCard: 1,
     });

@@ -50,6 +50,51 @@ const computePolylineKm = (points = []) => {
 };
 
 /**
+ * Downsamples large cross-state polylines while always keeping start/end intact
+ * so 2,000+ km routes stay at 60fps in Leaflet without choking distance loops.
+ */
+const downsampleRoute = (coords = [], maxPts = 900) => {
+  if (!Array.isArray(coords) || coords.length <= maxPts) return coords;
+  const out = [coords[0]];
+  const step = (coords.length - 1) / (maxPts - 1);
+  for (let i = 1; i < maxPts - 1; i++) {
+    out.push(coords[Math.round(i * step)]);
+  }
+  out.push(coords[coords.length - 1]);
+  return out;
+};
+
+/**
+ * Fetches driving path from OSRM: tries detailed geometry first, automatically
+ * falls back to simplified overview for long cross-state routes before giving up.
+ */
+const fetchOsrmRoute = async (fromLng, fromLat, toLng, toLat) => {
+  const attempts = [
+    { overview: 'full', timeoutMs: 12000 },
+    { overview: 'simplified', timeoutMs: 10000 },
+  ];
+  for (const { overview, timeoutMs } of attempts) {
+    try {
+      const url = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=${overview}&geometries=geojson`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const routeObj = data?.routes?.[0];
+      if (routeObj?.geometry?.coordinates?.length > 1) {
+        const rawCoords = routeObj.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+        const coords = downsampleRoute(rawCoords, 900);
+        const distanceKm  = routeObj.distance > 0 ? routeObj.distance / 1000 : computePolylineKm(coords);
+        const durationMin = routeObj.duration > 0 ? Math.max(1, routeObj.duration / 60) : Math.max(1, (distanceKm / 45) * 60);
+        return { coords, distanceKm, durationMin };
+      }
+    } catch {
+      // try next overview level
+    }
+  }
+  return null;
+};
+
+/**
  * Projects point P onto line segment AB in equirectangular local coordinates.
  * Returns the closest snapped [lat, lng] on segment AB.
  */
@@ -248,16 +293,9 @@ export const useLiveRoutePipeline = ({
 
     try {
       if (cacheKey !== routeKeyRef.current || !routeCacheRef.current) {
-        const url = `https://router.project-osrm.org/route/v1/driving/${orig.lng},${orig.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`;
-        const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        const data = await res.json();
-
-        const routeObj = data?.routes?.[0];
-        if (routeObj?.geometry?.coordinates?.length > 1) {
-          const coords = routeObj.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-          const distanceKm  = routeObj.distance > 0 ? routeObj.distance / 1000 : computePolylineKm(coords);
-          const durationMin = routeObj.duration > 0 ? Math.max(1, routeObj.duration / 60) : Math.max(1, (distanceKm / 40) * 60);
-          routeCacheRef.current = { coords, distanceKm, durationMin };
+        const fetched = await fetchOsrmRoute(orig.lng, orig.lat, dest.lng, dest.lat);
+        if (fetched) {
+          routeCacheRef.current = fetched;
           routeKeyRef.current   = cacheKey;
         } else {
           routeCacheRef.current = null;
@@ -279,32 +317,30 @@ export const useLiveRoutePipeline = ({
           }
         }
 
-        // Dynamic off-route OSRM rerouting if driver detours > 250m from cached route (throttled to every 6s)
+        // Dynamic off-route OSRM rerouting if vehicle is > 250m from cached road
         const nowMs = Date.now();
         if (minDist > 0.25 && nowMs - lastRerouteRef.current > 6000) {
           lastRerouteRef.current = nowMs;
-          try {
-            const rerouteUrl = `https://router.project-osrm.org/route/v1/driving/${cur[1]},${cur[0]};${dest.lng},${dest.lat}?overview=full&geometries=geojson`;
-            const rrRes = await fetch(rerouteUrl, { signal: AbortSignal.timeout(5000) });
-            const rrData = await rrRes.json();
-            const rrObj = rrData?.routes?.[0];
-            if (rrObj?.geometry?.coordinates?.length > 1) {
-              const newRemaining = rrObj.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-              const remKm  = rrObj.distance > 0 ? rrObj.distance / 1000 : computePolylineKm(newRemaining);
-              const remMin = rrObj.duration > 0 ? Math.max(1, Math.round(rrObj.duration / 60)) : Math.max(1, Math.round((remKm / 40) * 60));
-              setTraveledPath(prev => (prev.length > 0 ? [...prev, cur] : [[orig.lat, orig.lng], cur]));
-              setRemainingPath(newRemaining);
-              setRouteMetrics({
-                distanceKm,
-                durationMin: Math.round(durationMin),
-                remainingKm: remKm,
-                remainingMin: remMin,
-                routeKey: cacheKey,
-              });
-              return;
-            }
-          } catch {
-            // keep existing route if reroute request fails
+          const [rrRemaining, rrTraveled] = await Promise.all([
+            fetchOsrmRoute(cur[1], cur[0], dest.lng, dest.lat),
+            haversineDistanceKm(orig.lat, orig.lng, cur[0], cur[1]) > 0.25
+              ? fetchOsrmRoute(orig.lng, orig.lat, cur[1], cur[0])
+              : Promise.resolve(null),
+          ]);
+          if (rrRemaining) {
+            setTraveledPath(prev => {
+              if (rrTraveled?.coords?.length > 1) return rrTraveled.coords;
+              return prev.length > 0 ? [...prev, cur] : [[orig.lat, orig.lng], cur];
+            });
+            setRemainingPath(rrRemaining.coords);
+            setRouteMetrics({
+              distanceKm,
+              durationMin: Math.round(durationMin),
+              remainingKm: rrRemaining.distanceKm,
+              remainingMin: Math.round(rrRemaining.durationMin),
+              routeKey: cacheKey,
+            });
+            return;
           }
         }
 

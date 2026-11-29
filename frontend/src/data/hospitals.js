@@ -25,6 +25,34 @@ const CITY_COORDINATES = {
   'bilaspur': { lat: 22.0735, lng: 82.1392 },
 };
 
+const VERIFIED_HOSPITAL_COORDS = [
+  { match: ['aiims raipur', 'tatibandh'],                     lat: 21.2561, lng: 81.5789 },
+  { match: ['jln hospital', 'jawaharlal nehru', 'sector 9'], lat: 21.1887, lng: 81.3154 },
+  { match: ['apollo bsr', 'smriti nagar'],                  lat: 21.2162, lng: 81.3233 },
+  { match: ['shri shankaracharya medical'],                  lat: 21.2100, lng: 81.4350 },
+  { match: ['sstc', 'technical campus'],                    lat: 21.1900, lng: 81.4280 },
+  { match: ['ssipmt'],                                      lat: 21.2514, lng: 81.6296 },
+  { match: ['aiims new delhi', 'ansari nagar'],             lat: 28.5659, lng: 77.2090 },
+  { match: ['max super speciality'],                        lat: 28.5245, lng: 77.2167 },
+  { match: ['nimhans'],                                     lat: 12.9447, lng: 77.5946 },
+  { match: ['tata memorial'],                               lat: 18.9988, lng: 72.8370 },
+  { match: ['apollo hospitals chennai', 'greams road'],     lat: 13.0569, lng: 80.2518 },
+  { match: ['fortis hospital noida', 'sector 62'],          lat: 28.6271, lng: 77.3769 },
+];
+
+export const getKnownHospitalCoordinates = (name = '', address = '') => {
+  const addrStr = typeof address === 'string'
+    ? address
+    : [address?.street, address?.city, address?.state, address?.pincode].filter(Boolean).join(' ');
+  const haystack = `${name} ${addrStr}`.toLowerCase();
+  for (const entry of VERIFIED_HOSPITAL_COORDS) {
+    if (entry.match.some(m => haystack.includes(m))) {
+      return { lat: entry.lat, lng: entry.lng };
+    }
+  }
+  return null;
+};
+
 export const getCityCoordinates = (cityName) => {
   const key = (cityName || '').toLowerCase().trim();
   if (CITY_COORDINATES[key]) {
@@ -88,15 +116,17 @@ export const initHospitals = async () => {
     const res = await getHospitals();
     const arr = Array.isArray(res) ? res : (res?.data?.hospitals || res?.hospitals || []);
     BACKEND_HOSPITALS = arr.map(h => {
+      const name = h.name || h.hospitalLegalName || h.displayName || 'Unknown Hospital';
       const city = h.city || h.address?.city || h.district || h.state || 'Delhi';
-      const fallbackCoords = getCityCoordinates(city);
+      const knownCoords = getKnownHospitalCoordinates(name, h.address);
+      const fallbackCoords = knownCoords || getCityCoordinates(city);
       return {
         id: h.id || h._id || `hosp-reg-${Math.random()}`,
-        name: h.name || h.hospitalLegalName || h.displayName || 'Unknown Hospital',
+        name,
         address: typeof h.address === 'string' ? h.address : `${h.address?.street || 'Campus'}, ${city}`,
         lat: h.lat || h.geoLocation?.coordinates?.[1] || h.location?.lat || fallbackCoords.lat,
         lng: h.lng || h.geoLocation?.coordinates?.[0] || h.location?.lng || fallbackCoords.lng,
-        city: city,
+        city,
         ...h
       };
     });

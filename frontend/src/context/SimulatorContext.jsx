@@ -72,18 +72,40 @@ export const SimulatorProvider = ({ children }) => {
     }, ...prev].slice(0, 200));
   }, []);
 
-  // Fetch realistic route coordinates via OSRM or fallback interpolation
+  // Refs tracking the active mission's route endpoints so floating Start follows the real corridor
+  const activeOriginRef = useRef(null);
+  const activeDestRef   = useRef(null);
+  const runningRef      = useRef(false);
+  runningRef.current    = running;
+
+  const extractCoordPair = (hosp, fallbackLat, fallbackLng) => {
+    if (!hosp || typeof hosp !== 'object' || 'nativeEvent' in hosp) {
+      return { lat: fallbackLat, lng: fallbackLng, valid: false };
+    }
+    if (Array.isArray(hosp.geoLocation?.coordinates) && hosp.geoLocation.coordinates.length === 2) {
+      const [lng, lat] = hosp.geoLocation.coordinates.map(Number);
+      if (lat && lng && !(lat === 0 && lng === 0)) return { lat, lng, name: hosp.name, valid: true };
+    }
+    const lat = Number(hosp.lat);
+    const lng = Number(hosp.lng);
+    if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
+      return { lat, lng, name: hosp.name, valid: true };
+    }
+    return { lat: fallbackLat, lng: fallbackLng, name: hosp.name, valid: false };
+  };
+
+  // Fetch realistic route coordinates via OSRM (full -> simplified fallback) or interpolation
   const setRoute = useCallback(async (origin, destination) => {
-    const startLat = origin?.lat || 21.1348;
-    const startLng = origin?.lng || 81.6686;
-    const endLat = destination?.lat || 21.2330;
-    const endLng = destination?.lng || 81.6360;
+    const o = extractCoordPair(origin, 21.2561, 81.5789);      // AIIMS Raipur default
+    const d = extractCoordPair(destination, 21.1887, 81.3154); // JLN Hospital Bhilai default
+    const startLat = o.lat;
+    const startLng = o.lng;
+    const endLat   = d.lat;
+    const endLng   = d.lng;
 
-    const routeKey = `${origin?.name || startLat}_${destination?.name || endLat}`;
+    const routeKey = `${startLat.toFixed(4)},${startLng.toFixed(4)}->${endLat.toFixed(4)},${endLng.toFixed(4)}`;
 
-    // Preserve ongoing route progress if modal is re-opened for the same trip!
-    // Also, if the simulator is currently running, DO NOT reset lat/lng even if keys jitter.
-    if ((running || state.current.activeRouteKey === routeKey) && state.current.routePoints?.length > 0) {
+    if ((runningRef.current || state.current.activeRouteKey === routeKey) && state.current.routePoints?.length > 1) {
       setRoutePolyline(state.current.routePoints);
       return state.current.routePoints;
     }
@@ -93,33 +115,35 @@ export const SimulatorProvider = ({ children }) => {
     state.current.lng = startLng;
     state.current.routeIndex = 0;
 
-    addLog('info', `Fetching optimized route from ${origin?.name || 'Origin'} to ${destination?.name || 'Destination'}...`);
+    addLog('info', `Fetching optimized OSRM route from ${o.name || 'Origin'} to ${d.name || 'Destination'}...`);
 
-    try {
-      const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${endLng},${endLat}?overview=full&geometries=geojson`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.routes && data.routes[0]) {
-          const coords = data.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
-          state.current.routePoints = coords;
-          setRoutePolyline(coords);
-          addLog('success', `✓ OSRM Route loaded: ${coords.length} GPS waypoints (${(data.routes[0].distance / 1000).toFixed(1)} km)`);
-          return coords;
+    for (const overview of ['full', 'simplified']) {
+      try {
+        const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${endLng},${endLat}?overview=${overview}&geometries=geojson`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.routes?.[0]?.geometry?.coordinates?.length > 1) {
+            const coords = data.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+            state.current.routePoints = coords;
+            setRoutePolyline(coords);
+            addLog('success', `✓ OSRM Route (${overview}) loaded: ${coords.length} waypoints (${(data.routes[0].distance / 1000).toFixed(1)} km)`);
+            return coords;
+          }
+        }
+      } catch (err) {
+        if (overview === 'simplified') {
+          addLog('warn', `OSRM unreachable, generating fallback route: ${err.message}`);
         }
       }
-    } catch (err) {
-      addLog('warn', `OSRM offline, generating fallback route: ${err.message}`);
     }
 
-    // Fallback: Interpolate 30 points
+    // Last-resort interpolation if offline
     const points = [];
-    const steps = 30;
+    const steps = 40;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const lat = startLat + t * (endLat - startLat);
-      const lng = startLng + t * (endLng - startLng);
-      points.push([lat, lng]);
+      points.push([startLat + t * (endLat - startLat), startLng + t * (endLng - startLng)]);
     }
     state.current.routePoints = points;
     setRoutePolyline(points);
@@ -137,11 +161,9 @@ export const SimulatorProvider = ({ children }) => {
     setCurrentTemp(parseFloat(s.temp.toFixed(2)));
     setCurrentBattery(parseFloat(s.battery.toFixed(1)));
 
-    // AdvanceAlong Route
+    // Advance proportionally along route so short city trips AND long cross-state routes animate smoothly
     if (s.routePoints && s.routePoints.length > 0) {
-      // OSRM coordinates are very dense. Advance by 12 points per tick (60 secs of real driving) 
-      // so the vehicle visibly moves on the map during demonstrations.
-      const jumpStep = 12; 
+      const jumpStep = Math.max(1, Math.min(250, Math.round(s.routePoints.length / 45)));
       if (s.routeIndex < s.routePoints.length - 1) {
         s.routeIndex = Math.min(s.routePoints.length - 1, s.routeIndex + jumpStep);
       }
@@ -224,12 +246,24 @@ export const SimulatorProvider = ({ children }) => {
   }, [cfg.interval, addLog]);
 
   const lastCtxKeyRef = useRef('');
-  const setMissionContext = useCallback((missionId, organType, boxId) => {
+  const setMissionContext = useCallback((missionId, organType, boxId, originHospital = null, destinationHospital = null) => {
+    if (originHospital) activeOriginRef.current = originHospital;
+    if (destinationHospital) activeDestRef.current = destinationHospital;
     if (!missionId) return;
     const boxStr = typeof boxId === 'object' ? (boxId?.deviceId || boxId?.boxId || boxId?._id) : boxId;
-    const key = `${missionId}|${organType || ''}|${boxStr || ''}`;
+    const oPair = extractCoordPair(originHospital, 0, 0);
+    const dPair = extractCoordPair(destinationHospital, 0, 0);
+    const key = `${missionId}|${organType || ''}|${boxStr || ''}|${oPair.lat},${oPair.lng}|${dPair.lat},${dPair.lng}`;
     if (lastCtxKeyRef.current === key) return;
     lastCtxKeyRef.current = key;
+
+    // Preload OSRM route quietly if not running yet so simulator Start is instant
+    if (!runningRef.current && oPair.valid && dPair.valid) {
+      state.current.activeRouteKey = '';
+      state.current.routePoints = [];
+      state.current.lat = oPair.lat;
+      state.current.lng = oPair.lng;
+    }
 
     setCfg(prev => ({
       ...prev,
@@ -250,21 +284,20 @@ export const SimulatorProvider = ({ children }) => {
         ...(missionContext.boxId ? { boxId: missionContext.boxId } : {}),
       }));
     }
+    const resolvedOrigin = (originHospital && !('nativeEvent' in originHospital)) ? originHospital : activeOriginRef.current;
+    const resolvedDest   = (destinationHospital && !('nativeEvent' in destinationHospital)) ? destinationHospital : activeDestRef.current;
+
     addLog('info', `▶ Simulator started — Box:${missionContext?.boxId || cfg.boxId}  Mission:${missionContext?.missionId || cfg.missionId}  Interval:${cfg.interval}s`);
     setRunning(true);
 
-    if (originHospital && destinationHospital) {
-      setRoute(originHospital, destinationHospital).then(() => {
-        if (fastForwardTimeStr) {
-          fastForward(fastForwardTimeStr);
-        }
-        tick();
-        timerRef.current = setInterval(tick, cfg.interval * 1000);
-      });
-    } else {
+    setRoute(resolvedOrigin, resolvedDest).then(() => {
+      if (fastForwardTimeStr && typeof fastForwardTimeStr === 'string') {
+        fastForward(fastForwardTimeStr);
+      }
       tick();
+      if (timerRef.current) clearInterval(timerRef.current);
       timerRef.current = setInterval(tick, cfg.interval * 1000);
-    }
+    });
   }, [running, tick, cfg, addLog, setRoute, fastForward]);
 
   const stop = useCallback(() => {
@@ -275,7 +308,18 @@ export const SimulatorProvider = ({ children }) => {
 
   const reset = useCallback(() => {
     stop();
-    state.current = { temp: cfg.tempTarget, battery: 100, lat: cfg.startLat, lng: cfg.startLng, isManual: false, isTampered: false };
+    const oPair = extractCoordPair(activeOriginRef.current, cfg.startLat, cfg.startLng);
+    state.current = {
+      temp: cfg.tempTarget,
+      battery: 100,
+      lat: oPair.lat,
+      lng: oPair.lng,
+      isManual: false,
+      isTampered: false,
+      routePoints: [],
+      routeIndex: 0,
+      activeRouteKey: '',
+    };
     setIsManualMode(false);
     setIsTamperedMode(false);
     setCurrentTemp(cfg.tempTarget);

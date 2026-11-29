@@ -13,7 +13,7 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { useSimulatorContext } from '../../context/SimulatorContext';
 import { useHospitals } from '../../data/useHospitals';
-import { getHospitalByName } from '../../data/hospitals';
+import { getHospitalByName, getKnownHospitalCoordinates } from '../../data/hospitals';
 
 import { createMission, getMissions, updateMission, updateMissionWorkflow } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -135,11 +135,13 @@ const TransportManagement = () => {
             // Backend stores GeoJSON [longitude, latitude] — we convert to { lat, lng }
             const normalizeHosp = (h) => {
               if (!h) return null;
+              const hName = h.name || h.hospitalLegalName || 'Hospital';
+              const known = getKnownHospitalCoordinates(hName, h.address);
               return {
                 ...h,
-                name: h.name || h.hospitalLegalName || 'Hospital',
-                lat: h.geoLocation?.coordinates?.[1] || h.lat || null,
-                lng: h.geoLocation?.coordinates?.[0] || h.lng || null,
+                name: hName,
+                lat: h.geoLocation?.coordinates?.[1] || h.lat || known?.lat || null,
+                lng: h.geoLocation?.coordinates?.[0] || h.lng || known?.lng || null,
                 address: typeof h.address === 'object'
                   ? [h.address.street, h.address.city, h.address.state, h.address.pincode].filter(Boolean).join(', ')
                   : (h.address || 'Hospital Campus'),
@@ -356,24 +358,27 @@ const TransportManagement = () => {
     const isHardwareFreshInMemory = (Date.now() - lastHardwareMsRef.current) < HARDWARE_STALE_MS;
     if (isHardwareFreshInMemory) return;
 
-    // Check 2: permanent flag — hardware was EVER seen for any ongoing mission
-    // This flag persists across page refreshes and has NO expiration.
-    // It's only cleared when the mission is marked as completed/arrived.
-    const missionIds = (ongoingItems || []).map(t => t.missionId || t.id).filter(Boolean);
+    // Allow explicit Simulator Mode toggle (!isLiveMode && sim.running) to override past hardware flag cleanly
     const hardwareEverSeen = missionIds.some(mid => {
       return localStorage.getItem(`hw_last_seen_${mid}`) !== null;
     });
-    if (hardwareEverSeen) return; // PERMANENT block — hardware was used for this transport
+    if (hardwareEverSeen && (isLiveMode || !sim?.running)) return;
 
     const normalized = normalizeTelemetry(sim.telemetry, 'simulator');
     setUnifiedTelemetry(normalized);
-  }, [sim?.telemetry, normalizeTelemetry, ongoingItems]);
+  }, [sim?.telemetry, sim?.running, isLiveMode, normalizeTelemetry, ongoingItems]);
 
-  // Auto-sync Simulator Target Mission to the active in-transit transport
+  // Auto-sync Simulator Target Mission & real route hospitals to the active in-transit transport
   useEffect(() => {
     if (ongoingItems && ongoingItems.length > 0 && sim?.setMissionContext) {
       const active = ongoingItems[0];
-      sim.setMissionContext(active.id || active.missionId, active.organType, active.iotBoxId);
+      sim.setMissionContext(
+        active.id || active.missionId,
+        active.organType,
+        active.iotBoxId,
+        active.originHospital,
+        active.destinationHospital
+      );
     }
   }, [ongoingItems, sim]);
 
