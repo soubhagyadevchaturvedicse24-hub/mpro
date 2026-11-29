@@ -657,9 +657,40 @@
 }
 
 .pageContainer[data-theme='night'] .formMintFooter {
-  border-top-color: rgba(255, 255, 255, 0.08);
+  background: rgba(16, 185, 129, 0.1);
+  border-top: 1px solid rgba(16, 185, 129, 0.22);
 }
 
 .pageContainer[data-theme='night'] .mintFooterItem {
-  color: #94a3b8;
+  color: #cbd5e1;
+}
+
+.pageContainer[data-theme='night'] .mintFooterIcon {
+  color: #34d399;
+}
+
+.pageContainer[data-theme='night'] .mintFooterDivider {
+  background: rgba(52, 211, 153, 0.25);
+}
+
+.pageContainer[data-theme='night'] .networkImg {
+  mix-blend-mode: normal;
+}
+
+.errorAlert {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #b91c1c;
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 10px 14px;
+  border-radius: 10px;
+  margin-bottom: 14px;
+  text-align: center;
+}
+
+.pageContainer[data-theme='night'] .errorAlert {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
 }

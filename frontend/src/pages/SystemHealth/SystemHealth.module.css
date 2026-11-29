@@ -36,8 +36,8 @@
   --bg-page: var(--bg-primary); /* Use global grey background to contrast with white sidebar */
   --card-bg: var(--bg-secondary);
   --card-shadow: var(--shadow-sm);
-  --text-primary: var(--text-primary);
-  --text-secondary: var(--text-secondary);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
   --border-color: var(--glass-border);
   
   --status-healthy: #16A34A;
