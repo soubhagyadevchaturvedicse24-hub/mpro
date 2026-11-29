@@ -107,16 +107,21 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
   } : null);
 
   // Lock simulator context onto this modal's exact origin/destination hospitals when open
+  const modalMissionId = transportData?.id || transportData?.missionId;
+  const modalOrganType = transportData?.organType || 'KIDNEY';
+  const modalBoxId     = transportData?.iotBoxId;
+  const modalOrigin    = transportData?.originHospital;
+  const modalDest      = transportData?.destinationHospital;
   useEffect(() => {
-    if (!isOpen || !transportData || !setSimMissionContext) return;
+    if (!isOpen || !modalMissionId || !setSimMissionContext) return;
     setSimMissionContext(
-      transportData.id || transportData.missionId,
-      transportData.organType || 'KIDNEY',
-      transportData.iotBoxId,
-      transportData.originHospital,
-      transportData.destinationHospital
+      modalMissionId,
+      modalOrganType,
+      modalBoxId,
+      modalOrigin,
+      modalDest
     );
-  }, [isOpen, transportData, setSimMissionContext]);
+  }, [isOpen, modalMissionId, modalOrganType, modalBoxId, modalOrigin, modalDest, setSimMissionContext]);
 
   // Escape key closes modal cleanly
   useEffect(() => {

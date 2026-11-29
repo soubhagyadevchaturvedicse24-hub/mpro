@@ -1,98 +1,114 @@
-import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { getBaseUrl } from '../services/api';
 
 const SimulatorContext = createContext(null);
 
 const defaults = {
-  boxId:       'BOX-2026-FABRIC-ALPHA',
-  deviceSecret:'secret123',
-  missionId:   'TRN-KID-2026-001',
-  organType:   'KIDNEY',
-  interval:    5,        // seconds
-  tempTarget:  2.0,      // target temperature
-  minTemp:     0.0,
-  maxTemp:     4.0,
-  notes:       '0–4°C. Also increasingly uses machine perfusion (hypothermic, ~4-8°C) to extend viability beyond static storage.',
-  tempSpike:   0.0,      // NO automatic random temp spikes (user controlled only)
-  tamperChance:0.0,      // NO automatic random lid open (user controlled only)
-  batteryDrain:0.0,      // NO automatic battery drain (user controlled only)
-  startLat:    21.1348,
-  startLng:    81.6686,
+  boxId:        'BOX-2026-FABRIC-ALPHA',
+  deviceSecret: 'secret123',
+  missionId:    'TRN-KID-2026-001',
+  organType:    'KIDNEY',
+  interval:     5,        // seconds
+  tempTarget:   2.0,      // target temperature
+  minTemp:      0.0,
+  maxTemp:      4.0,
+  notes:        '0–4°C. Also increasingly uses machine perfusion (hypothermic, ~4-8°C) to extend viability beyond static storage.',
+  tempSpike:    0.0,      // NO automatic random temp spikes (user controlled only)
+  tamperChance: 0.0,      // NO automatic random lid open (user controlled only)
+  batteryDrain: 0.0,      // NO automatic battery drain (user controlled only)
+  startLat:     21.1348,
+  startLng:     81.6686,
 };
 
 export const ORGAN_PROFILES = {
-  KIDNEY: { organType: 'KIDNEY', tempTarget: 2.0, min: 0.0, max: 4.0, notes: '0–4°C. Also increasingly uses machine perfusion (hypothermic, ~4-8°C) to extend viability beyond static storage.' },
-  LIVER: { organType: 'LIVER', tempTarget: 2.0, min: 0.0, max: 4.0, notes: '0–4°C. Machine perfusion (both hypothermic and normothermic) increasingly used.' },
-  HEART: { organType: 'HEART', tempTarget: 4.0, min: 3.0, max: 5.0, notes: '4°C (Tight range 3-5°C). Very time-sensitive even at cold temp; newer "warm perfusion" devices keep it beating at near-body temp (~34-37°C) instead.' },
-  LUNGS: { organType: 'LUNGS', tempTarget: 6.0, min: 4.0, max: 8.0, notes: '4–8°C. Ex-vivo lung perfusion (EVLP) systems can recondition lungs at normothermic temps before transplant.' },
+  KIDNEY:   { organType: 'KIDNEY',   tempTarget: 2.0, min: 0.0, max: 4.0, notes: '0–4°C. Also increasingly uses machine perfusion (hypothermic, ~4-8°C) to extend viability beyond static storage.' },
+  LIVER:    { organType: 'LIVER',    tempTarget: 2.0, min: 0.0, max: 4.0, notes: '0–4°C. Machine perfusion (both hypothermic and normothermic) increasingly used.' },
+  HEART:    { organType: 'HEART',    tempTarget: 4.0, min: 3.0, max: 5.0, notes: '4°C (Tight range 3-5°C). Very time-sensitive even at cold temp; newer "warm perfusion" devices keep it beating at near-body temp (~34-37°C) instead.' },
+  LUNGS:    { organType: 'LUNGS',    tempTarget: 6.0, min: 4.0, max: 8.0, notes: '4–8°C. Ex-vivo lung perfusion (EVLP) systems can recondition lungs at normothermic temps before transplant.' },
   PANCREAS: { organType: 'PANCREAS', tempTarget: 2.0, min: 0.0, max: 4.0, notes: '0–4°C. Very sensitive to warm ischemia (islet cells damage quickly).' },
-  CORNEA: { organType: 'CORNEA', tempTarget: 4.0, min: 2.0, max: 8.0, notes: '2–8°C (short-term) or -196°C (liquid nitrogen, for long-term eye bank storage). Corneas tolerate much longer storage.' },
+  CORNEA:   { organType: 'CORNEA',   tempTarget: 4.0, min: 2.0, max: 8.0, notes: '2–8°C (short-term) or -196°C (liquid nitrogen, for long-term eye bank storage). Corneas tolerate much longer storage.' },
+};
+
+export const normalizeOrganKey = (rawOrgan) => {
+  const upper = String(rawOrgan || 'KIDNEY').trim().toUpperCase();
+  if (upper === 'LUNG') return 'LUNGS';
+  return ORGAN_PROFILES[upper] ? upper : 'KIDNEY';
+};
+
+const extractCoordPair = (hosp, fallbackLat, fallbackLng) => {
+  if (!hosp || typeof hosp !== 'object' || 'nativeEvent' in hosp) {
+    return { lat: fallbackLat, lng: fallbackLng, valid: false };
+  }
+  if (Array.isArray(hosp.geoLocation?.coordinates) && hosp.geoLocation.coordinates.length === 2) {
+    const [lng, lat] = hosp.geoLocation.coordinates.map(Number);
+    if (lat && lng && !(lat === 0 && lng === 0)) return { lat, lng, name: hosp.name, valid: true };
+  }
+  const lat = Number(hosp.lat);
+  const lng = Number(hosp.lng);
+  if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
+    return { lat, lng, name: hosp.name, valid: true };
+  }
+  return { lat: fallbackLat, lng: fallbackLng, name: hosp.name, valid: false };
 };
 
 export const SimulatorProvider = ({ children }) => {
-  const [cfg, setCfg] = useState({ ...defaults });
-  const [running,  setRunning]  = useState(false);
-  const [telemetry,setTelemetry]= useState(null);
-  const [logs,     setLogs]     = useState([]);
-  const [ticks,    setTicks]    = useState(0);
-  const [connected,setConnected]= useState(null);
-  const [isManualMode, setIsManualMode] = useState(false);
+  const [cfg, setCfg]                       = useState({ ...defaults });
+  const [running, setRunning]               = useState(false);
+  const [telemetry, setTelemetry]           = useState(null);
+  const [logs, setLogs]                     = useState([]);
+  const [ticks, setTicks]                   = useState(0);
+  const [connected, setConnected]           = useState(null);
+  const [isManualMode, setIsManualMode]     = useState(false);
   const [isTamperedMode, setIsTamperedMode] = useState(false);
 
   // States to drive slider inputs instantly without lag
-  const [currentTemp, setCurrentTemp] = useState(defaults.tempTarget);
+  const [currentTemp, setCurrentTemp]       = useState(defaults.tempTarget);
   const [currentBattery, setCurrentBattery] = useState(100);
-  const [routePolyline, setRoutePolyline] = useState([]);
+  const [routePolyline, setRoutePolyline]   = useState([]);
 
   const state = useRef({
-    temp:        cfg.tempTarget,
-    battery:     100,
-    lat:         cfg.startLat,
-    lng:         cfg.startLng,
-    isManual:    false,
-    isTampered:  false,
-    routePoints: [],
-    routeIndex:  0,
+    temp:           cfg.tempTarget,
+    battery:        100,
+    lat:            cfg.startLat,
+    lng:            cfg.startLng,
+    isManual:       false,
+    isTampered:     false,
+    routePoints:    [],
+    routeIndex:     0,
+    activeRouteKey: '',
   });
 
-  // Keep state ref in sync when config changes
+  // Always hold fresh refs to avoid regenerating callbacks & breaking effect deps
+  const cfgRef           = useRef(cfg);
+  cfgRef.current         = cfg;
+  const activeOriginRef  = useRef(null);
+  const activeDestRef    = useRef(null);
+  const runningRef       = useRef(false);
+  runningRef.current     = running;
+  const currentTempRef   = useRef(currentTemp);
+  currentTempRef.current = currentTemp;
+  const currentBatRef    = useRef(currentBattery);
+  currentBatRef.current  = currentBattery;
+  const tamperedRef      = useRef(isTamperedMode);
+  tamperedRef.current    = isTamperedMode;
+  const timerRef         = useRef(null);
+
+  // Sync baseline target temp only when tempTarget changes and user is not overriding
   useEffect(() => {
     if (!state.current.isManual) {
       state.current.temp = cfg.tempTarget;
       setCurrentTemp(cfg.tempTarget);
     }
-  }, [cfg]);
+  }, [cfg.tempTarget]);
 
   const addLog = useCallback((type, msg) => {
     setLogs(prev => [{
       id:   Date.now() + Math.random(),
       type,
       msg,
-      ts:   new Date().toLocaleTimeString('en-IN', { hour12:false }),
+      ts:   new Date().toLocaleTimeString('en-IN', { hour12: false }),
     }, ...prev].slice(0, 200));
   }, []);
-
-  // Refs tracking the active mission's route endpoints so floating Start follows the real corridor
-  const activeOriginRef = useRef(null);
-  const activeDestRef   = useRef(null);
-  const runningRef      = useRef(false);
-  runningRef.current    = running;
-
-  const extractCoordPair = (hosp, fallbackLat, fallbackLng) => {
-    if (!hosp || typeof hosp !== 'object' || 'nativeEvent' in hosp) {
-      return { lat: fallbackLat, lng: fallbackLng, valid: false };
-    }
-    if (Array.isArray(hosp.geoLocation?.coordinates) && hosp.geoLocation.coordinates.length === 2) {
-      const [lng, lat] = hosp.geoLocation.coordinates.map(Number);
-      if (lat && lng && !(lat === 0 && lng === 0)) return { lat, lng, name: hosp.name, valid: true };
-    }
-    const lat = Number(hosp.lat);
-    const lng = Number(hosp.lng);
-    if (!isNaN(lat) && !isNaN(lng) && lat !== 0 && lng !== 0) {
-      return { lat, lng, name: hosp.name, valid: true };
-    }
-    return { lat: fallbackLat, lng: fallbackLng, name: hosp.name, valid: false };
-  };
 
   // Fetch realistic route coordinates via OSRM (full -> simplified fallback) or interpolation
   const setRoute = useCallback(async (origin, destination) => {
@@ -152,12 +168,11 @@ export const SimulatorProvider = ({ children }) => {
 
   const tick = useCallback(async () => {
     const s = state.current;
-    
-    // Completely deterministic - temperature, battery, tamper strictly follow state ref
-    const spiked = s.temp > cfg.maxTemp || s.temp < cfg.minTemp;
+    const c = cfgRef.current;
+
+    const spiked = s.temp > c.maxTemp || s.temp < c.minTemp;
     const tampered = s.isTampered || false;
 
-    // Update UI state representations
     setCurrentTemp(parseFloat(s.temp.toFixed(2)));
     setCurrentBattery(parseFloat(s.battery.toFixed(1)));
 
@@ -173,12 +188,12 @@ export const SimulatorProvider = ({ children }) => {
     }
 
     const payload = {
-      missionId:   cfg.missionId,
-      organType:   cfg.organType,
-      temperature: parseFloat(s.temp.toFixed(2)),
-      batteryLevel:parseFloat(s.battery.toFixed(1)),
-      isTampered:  tampered,
-      geoLocation: { type:'Point', coordinates:[s.lng, s.lat] },
+      missionId:    c.missionId,
+      organType:    c.organType,
+      temperature:  parseFloat(s.temp.toFixed(2)),
+      batteryLevel: parseFloat(s.battery.toFixed(1)),
+      isTampered:   tampered,
+      geoLocation:  { type: 'Point', coordinates: [s.lng, s.lat] },
     };
 
     setTelemetry({ ...payload, lat: s.lat, lng: s.lng, spiked, tampered, routeIndex: s.routeIndex });
@@ -192,9 +207,9 @@ export const SimulatorProvider = ({ children }) => {
       const res = await fetch(`${API}/device/telemetry`, {
         method: 'POST',
         headers: {
-          'Content-Type':   'application/json',
-          'x-device-id':    cfg.boxId,
-          'x-device-secret':cfg.deviceSecret,
+          'Content-Type':    'application/json',
+          'x-device-id':     c.boxId,
+          'x-device-secret': c.deviceSecret,
         },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(4000),
@@ -206,15 +221,13 @@ export const SimulatorProvider = ({ children }) => {
       } else {
         const txt = await res.text().catch(() => '');
         setConnected(false);
-        addLog('warn', `✗ Backend rejected  [${res.status}] ${txt.slice(0,80)}`);
+        addLog('warn', `✗ Backend rejected  [${res.status}] ${txt.slice(0, 80)}`);
       }
     } catch (err) {
       setConnected(false);
       addLog('error', `✗ Cannot reach backend — ${err.message} (packet generated locally)`);
     }
-  }, [cfg, addLog]);
-
-  const timerRef = useRef(null);
+  }, [addLog]);
 
   const fastForward = useCallback((startedAtStr) => {
     if (!state.current.routePoints || state.current.routePoints.length === 0 || !startedAtStr) return;
@@ -222,38 +235,44 @@ export const SimulatorProvider = ({ children }) => {
       const now = new Date();
       const match = startedAtStr.match(/(\d+):(\d+)\s*(AM|PM)/i);
       if (match) {
-        let hours = parseInt(match[1]);
-        const mins = parseInt(match[2]);
+        let hours = parseInt(match[1], 10);
+        const mins = parseInt(match[2], 10);
         const ampm = match[3].toUpperCase();
         if (ampm === 'PM' && hours < 12) hours += 12;
         if (ampm === 'AM' && hours === 12) hours = 0;
-        
+
         const started = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, mins, 0);
         let diffSecs = (now.getTime() - started.getTime()) / 1000;
-        if (diffSecs < 0) diffSecs += 86400; // Handle cross-day simulation
+        if (diffSecs < 0) diffSecs += 86400;
 
         if (diffSecs > 0) {
-           const ticksToAdvance = Math.floor(diffSecs / cfg.interval);
-           const newIndex = Math.min(ticksToAdvance, state.current.routePoints.length - 1);
-           state.current.routeIndex = newIndex;
-           const [curLat, curLng] = state.current.routePoints[newIndex];
-           state.current.lat = curLat;
-           state.current.lng = curLng;
-           addLog('info', `Fast-forwarded simulation by ${Math.floor(diffSecs / 60)} mins.`);
+          const ticksToAdvance = Math.floor(diffSecs / cfgRef.current.interval);
+          const newIndex = Math.min(ticksToAdvance, state.current.routePoints.length - 1);
+          state.current.routeIndex = newIndex;
+          const [curLat, curLng] = state.current.routePoints[newIndex];
+          state.current.lat = curLat;
+          state.current.lng = curLng;
+          addLog('info', `Fast-forwarded simulation by ${Math.floor(diffSecs / 60)} mins.`);
         }
       }
-    } catch(e) {}
-  }, [cfg.interval, addLog]);
+    } catch {
+      // ignore invalid time string
+    }
+  }, [addLog]);
 
   const lastCtxKeyRef = useRef('');
   const setMissionContext = useCallback((missionId, organType, boxId, originHospital = null, destinationHospital = null) => {
     if (originHospital) activeOriginRef.current = originHospital;
     if (destinationHospital) activeDestRef.current = destinationHospital;
     if (!missionId) return;
-    const boxStr = typeof boxId === 'object' ? (boxId?.deviceId || boxId?.boxId || boxId?._id) : boxId;
+
+    const rawBox = typeof boxId === 'object' ? (boxId?.deviceId || boxId?.boxId || '') : (boxId || '');
+    // Preserve authentic registered deviceId; ignore Mongo ObjectIds or display-only IOT-* strings
+    const validDeviceId = rawBox && !/^[a-f0-9]{24}$/i.test(rawBox) && !/^IOT-\d+$/i.test(rawBox) ? rawBox : '';
+    const normOrgan = organType ? normalizeOrganKey(organType) : '';
     const oPair = extractCoordPair(originHospital, 0, 0);
     const dPair = extractCoordPair(destinationHospital, 0, 0);
-    const key = `${missionId}|${organType || ''}|${boxStr || ''}|${oPair.lat},${oPair.lng}|${dPair.lat},${dPair.lng}`;
+    const key = `${missionId}|${normOrgan}|${validDeviceId}|${oPair.lat},${oPair.lng}|${dPair.lat},${dPair.lng}`;
     if (lastCtxKeyRef.current === key) return;
     lastCtxKeyRef.current = key;
 
@@ -265,165 +284,214 @@ export const SimulatorProvider = ({ children }) => {
       state.current.lng = oPair.lng;
     }
 
-    setCfg(prev => ({
-      ...prev,
-      missionId,
-      ...(organType ? { organType } : {}),
-      ...(boxStr ? { boxId: boxStr } : {}),
-    }));
+    const profile = normOrgan ? ORGAN_PROFILES[normOrgan] : null;
+    setCfg(prev => {
+      const nextOrgan = normOrgan || prev.organType;
+      const nextBox   = validDeviceId || prev.boxId;
+      if (prev.missionId === missionId && prev.organType === nextOrgan && prev.boxId === nextBox) {
+        return prev;
+      }
+      return {
+        ...prev,
+        missionId,
+        organType: nextOrgan,
+        boxId: nextBox,
+        ...(profile ? {
+          tempTarget: profile.tempTarget,
+          minTemp:    profile.min,
+          maxTemp:    profile.max,
+          notes:      profile.notes,
+        } : {}),
+      };
+    });
     addLog('info', `Linked simulator to Mission: ${missionId}`);
   }, [addLog]);
 
   const start = useCallback((originHospital, destinationHospital, fastForwardTimeStr = null, missionContext = null) => {
-    if (running) return;
+    if (runningRef.current) return;
+    const c = cfgRef.current;
+
     if (missionContext?.missionId) {
+      const normOrgan = missionContext.organType ? normalizeOrganKey(missionContext.organType) : '';
+      const rawBox = typeof missionContext.boxId === 'object'
+        ? (missionContext.boxId?.deviceId || missionContext.boxId?.boxId || '')
+        : (missionContext.boxId || '');
+      const validDeviceId = rawBox && !/^[a-f0-9]{24}$/i.test(rawBox) && !/^IOT-\d+$/i.test(rawBox) ? rawBox : '';
+      const profile = normOrgan ? ORGAN_PROFILES[normOrgan] : null;
       setCfg(prev => ({
         ...prev,
         missionId: missionContext.missionId,
-        ...(missionContext.organType ? { organType: missionContext.organType } : {}),
-        ...(missionContext.boxId ? { boxId: missionContext.boxId } : {}),
+        ...(normOrgan ? {
+          organType: normOrgan,
+          tempTarget: profile.tempTarget,
+          minTemp: profile.min,
+          maxTemp: profile.max,
+          notes: profile.notes,
+        } : {}),
+        ...(validDeviceId ? { boxId: validDeviceId } : {}),
       }));
     }
-    const resolvedOrigin = (originHospital && !('nativeEvent' in originHospital)) ? originHospital : activeOriginRef.current;
-    const resolvedDest   = (destinationHospital && !('nativeEvent' in destinationHospital)) ? destinationHospital : activeDestRef.current;
 
-    addLog('info', `▶ Simulator started — Box:${missionContext?.boxId || cfg.boxId}  Mission:${missionContext?.missionId || cfg.missionId}  Interval:${cfg.interval}s`);
+    const resolvedOrigin = (originHospital && typeof originHospital === 'object' && !('nativeEvent' in originHospital))
+      ? originHospital
+      : activeOriginRef.current;
+    const resolvedDest = (destinationHospital && typeof destinationHospital === 'object' && !('nativeEvent' in destinationHospital))
+      ? destinationHospital
+      : activeDestRef.current;
+
+    addLog('info', `▶ Simulator started — Box:${c.boxId}  Mission:${missionContext?.missionId || c.missionId}  Interval:${c.interval}s`);
+    runningRef.current = true;
     setRunning(true);
 
     setRoute(resolvedOrigin, resolvedDest).then(() => {
+      if (!runningRef.current) return;
       if (fastForwardTimeStr && typeof fastForwardTimeStr === 'string') {
         fastForward(fastForwardTimeStr);
       }
       tick();
       if (timerRef.current) clearInterval(timerRef.current);
-      timerRef.current = setInterval(tick, cfg.interval * 1000);
+      timerRef.current = setInterval(tick, cfgRef.current.interval * 1000);
     });
-  }, [running, tick, cfg, addLog, setRoute, fastForward]);
+  }, [tick, addLog, setRoute, fastForward]);
 
   const stop = useCallback(() => {
-    clearInterval(timerRef.current);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    runningRef.current = false;
     setRunning(false);
     addLog('info', '■ Simulator stopped.');
   }, [addLog]);
 
   const reset = useCallback(() => {
     stop();
-    const oPair = extractCoordPair(activeOriginRef.current, cfg.startLat, cfg.startLng);
+    const c = cfgRef.current;
+    const oPair = extractCoordPair(activeOriginRef.current, c.startLat, c.startLng);
     state.current = {
-      temp: cfg.tempTarget,
-      battery: 100,
-      lat: oPair.lat,
-      lng: oPair.lng,
-      isManual: false,
-      isTampered: false,
-      routePoints: [],
-      routeIndex: 0,
+      temp:           c.tempTarget,
+      battery:        100,
+      lat:            oPair.lat,
+      lng:            oPair.lng,
+      isManual:       false,
+      isTampered:     false,
+      routePoints:    [],
+      routeIndex:     0,
       activeRouteKey: '',
     };
     setIsManualMode(false);
     setIsTamperedMode(false);
-    setCurrentTemp(cfg.tempTarget);
+    setCurrentTemp(c.tempTarget);
     setCurrentBattery(100);
     setTelemetry(null);
     setTicks(0);
     setConnected(null);
-    setLogs([]);
-    addLog('info', '↺ Simulator reset.');
-  }, [stop, cfg, addLog]);
+    setRoutePolyline([]);
+    setLogs([{
+      id:   Date.now() + Math.random(),
+      type: 'info',
+      msg:  '↺ Simulator reset.',
+      ts:   new Date().toLocaleTimeString('en-IN', { hour12: false }),
+    }]);
+  }, [stop]);
 
   const overrideTemp = useCallback((val) => {
-    state.current.temp = val;
+    const numeric = Number.isFinite(val) ? val : cfgRef.current.tempTarget;
+    state.current.temp = numeric;
     state.current.isManual = true;
     setIsManualMode(true);
-    setCurrentTemp(val);
-    addLog('info', `Manual override: Temp set to ${val}°C`);
-    tick(); // Trigger instant ping & notification update!
+    setCurrentTemp(numeric);
+    addLog('info', `Manual override: Temp set to ${numeric}°C`);
+    tick();
   }, [addLog, tick]);
 
   const overrideBattery = useCallback((val) => {
-    state.current.battery = val;
+    const numeric = Number.isFinite(val) ? val : 100;
+    state.current.battery = numeric;
     state.current.isManual = true;
     setIsManualMode(true);
-    setCurrentBattery(val);
-    addLog('info', `Manual override: Battery set to ${val}%`);
-    tick(); // Trigger instant ping & notification update!
+    setCurrentBattery(numeric);
+    addLog('info', `Manual override: Battery set to ${numeric}%`);
+    tick();
   }, [addLog, tick]);
 
   const overrideTamper = useCallback((val) => {
-    state.current.isTampered = val;
+    const boolVal = Boolean(val);
+    state.current.isTampered = boolVal;
     state.current.isManual = true;
     setIsManualMode(true);
-    setIsTamperedMode(val);
-    addLog('info', `Manual override: Tamper set to ${val ? 'ON' : 'OFF'}`);
-    tick(); // Trigger instant ping & notification update!
+    setIsTamperedMode(boolVal);
+    addLog('info', `Manual override: Tamper set to ${boolVal ? 'ON' : 'OFF'}`);
+    tick();
   }, [addLog, tick]);
 
   const releaseManual = useCallback(() => {
+    const target = cfgRef.current.tempTarget;
     state.current.isManual = false;
     setIsManualMode(false);
     setIsTamperedMode(false);
     state.current.isTampered = false;
-    
-    // Return strictly to current organ target temperature
-    state.current.temp = cfg.tempTarget;
-    setCurrentTemp(cfg.tempTarget);
-    
+    state.current.temp = target;
+    setCurrentTemp(target);
     addLog('info', 'Manual override released.');
     tick();
-  }, [addLog, tick, cfg.tempTarget]);
+  }, [addLog, tick]);
 
   const setOrganProfile = useCallback((typeKey) => {
-    const profile = ORGAN_PROFILES[typeKey];
+    const canonical = normalizeOrganKey(typeKey);
+    const profile = ORGAN_PROFILES[canonical];
     if (!profile) return;
-    const shortType = typeKey.substring(0, 3).toUpperCase();
-    
-    stop(); // stop running simulator on switch
-    
+    const shortType = canonical.substring(0, 3).toUpperCase();
+
+    if (runningRef.current) stop();
+
     setCfg(prev => ({
       ...prev,
-      missionId: `TRN-${shortType}-2026-001`,
-      organType: typeKey,
+      missionId:  `TRN-${shortType}-2026-001`,
+      organType:  canonical,
       tempTarget: profile.tempTarget,
-      minTemp: profile.min,
-      maxTemp: profile.max,
-      notes: profile.notes
+      minTemp:    profile.min,
+      maxTemp:    profile.max,
+      notes:      profile.notes,
     }));
-    
-    addLog('info', `Switched organ profile to ${typeKey}`);
+
+    addLog('info', `Switched organ profile to ${canonical}`);
   }, [stop, addLog]);
 
   const triggerMilestone = useCallback(async (milestone) => {
     addLog('info', `⚡ Triggering Milestone: ${milestone}`);
+    const c = cfgRef.current;
     try {
-      const stepId = milestone.replace('.', '_'); // transport.created -> transport_created
+      const stepId = String(milestone).replace('.', '_'); // transport.created -> transport_created
       const API = getBaseUrl();
-      let res = await fetch(`${API}/simulator/step`, {
+      const bodyPayload = {
+        temperature:  currentTempRef.current ?? c.tempTarget,
+        batteryLevel: currentBatRef.current ?? 100,
+        isTampered:   tamperedRef.current ?? false,
+      };
+      let res = await fetch(`${API}/simulator/execute-step`, {
         method: 'POST',
         headers: {
-          'Content-Type':   'application/json',
-          'x-device-id':    cfg.boxId,
-          'x-device-secret':cfg.deviceSecret,
+          'Content-Type':    'application/json',
+          'x-device-id':     c.boxId,
+          'x-device-secret': c.deviceSecret,
         },
-        body: JSON.stringify({ stepId, missionId: cfg.missionId, organType: cfg.organType }),
+        body: JSON.stringify({ stepId, missionId: c.missionId, organType: c.organType, payload: bodyPayload }),
       });
 
       if (!res.ok && res.status === 404) {
-        // Fail-safe fallback to telemetry route with milestone metadata
-        res = await fetch(`${API}/device/telemetry`, {
+        // Fail-safe fallback to device milestone endpoint
+        res = await fetch(`${API}/device/milestone`, {
           method: 'POST',
           headers: {
-            'Content-Type':   'application/json',
-            'x-device-id':    cfg.boxId,
-            'x-device-secret':cfg.deviceSecret,
+            'Content-Type':    'application/json',
+            'x-device-id':     c.boxId,
+            'x-device-secret': c.deviceSecret,
           },
           body: JSON.stringify({
-            missionId: cfg.missionId,
-            organType: cfg.organType,
-            temperature: currentTemp || cfg.tempTarget,
-            batteryLevel: currentBattery || 100,
-            isTampered: isTamperedMode || false,
             milestone,
-            geoLocation: { type: 'Point', coordinates: [cfg.startLng, cfg.startLat] }
+            missionId: c.missionId,
+            payload: bodyPayload,
           }),
         });
       }
@@ -436,16 +504,64 @@ export const SimulatorProvider = ({ children }) => {
     } catch (err) {
       addLog('error', `✗ Milestone error — ${err.message}`);
     }
-  }, [cfg, currentTemp, currentBattery, isTamperedMode, addLog]);
+  }, [addLog]);
 
-  useEffect(() => () => clearInterval(timerRef.current), []);
+  useEffect(() => () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+  }, []);
+
+  const contextValue = useMemo(() => ({
+    cfg,
+    setCfg,
+    running,
+    telemetry,
+    logs,
+    ticks,
+    connected,
+    isManualMode,
+    isTamperedMode,
+    defaults,
+    currentTemp,
+    currentBattery,
+    routePolyline,
+    setRoute,
+    setMissionContext,
+    start,
+    stop,
+    reset,
+    overrideTemp,
+    overrideBattery,
+    overrideTamper,
+    releaseManual,
+    triggerMilestone,
+    setOrganProfile,
+  }), [
+    cfg,
+    running,
+    telemetry,
+    logs,
+    ticks,
+    connected,
+    isManualMode,
+    isTamperedMode,
+    currentTemp,
+    currentBattery,
+    routePolyline,
+    setRoute,
+    setMissionContext,
+    start,
+    stop,
+    reset,
+    overrideTemp,
+    overrideBattery,
+    overrideTamper,
+    releaseManual,
+    triggerMilestone,
+    setOrganProfile,
+  ]);
 
   return (
-    <SimulatorContext.Provider value={{
-      cfg, setCfg, running, telemetry, logs, ticks, connected, isManualMode, isTamperedMode, defaults,
-      currentTemp, currentBattery, routePolyline, setRoute, setMissionContext,
-      start, stop, reset, overrideTemp, overrideBattery, overrideTamper, releaseManual, triggerMilestone, setOrganProfile
-    }}>
+    <SimulatorContext.Provider value={contextValue}>
       {children}
     </SimulatorContext.Provider>
   );

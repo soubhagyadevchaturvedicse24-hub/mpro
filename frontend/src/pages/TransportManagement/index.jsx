@@ -50,6 +50,7 @@ const TransportManagement = () => {
   const [scheduledItems, setScheduledItems] = useState(getScheduledTransports());
   const [ongoingItems, setOngoingItems] = useState(getOngoingTransports());
   const [completedItems, setCompletedItems] = useState(getCompletedTransports());
+  const [occupiedRfidList, setOccupiedRfidList] = useState([]);
   const [rfidToast, setRfidToast] = useState(null);
 
   // ── Unified Telemetry State ─────────────────────────────────────────────────
@@ -124,8 +125,15 @@ const TransportManagement = () => {
         const rawMissions = Array.isArray(res) 
           ? res 
           : (res?.data?.missions || res?.data || res?.missions || []);
+        const remoteOccupied = Array.isArray(res?.occupiedRfidCards)
+          ? res.occupiedRfidCards
+          : (Array.isArray(res?.data?.occupiedRfidCards) ? res.data.occupiedRfidCards : []);
 
-        if (rawMissions && rawMissions.length > 0 && isMounted) {
+        if (isMounted) {
+          setOccupiedRfidList(remoteOccupied);
+        }
+
+        if (Array.isArray(rawMissions) && isMounted) {
           const scheduled = [];
           const ongoing = [];
           const completed = [];
@@ -216,8 +224,8 @@ const TransportManagement = () => {
 
       // Match by assigned card slot or missionId — ONLY from the Scheduled column
       const match = currentScheduled.find(t => {
-        const itemCard = Number(t.rfidCard || 1);
-        return itemCard === targetSlot || t.id === missionId;
+        const itemCard = Number(t.rfidCard);
+        return ([1, 2, 3].includes(itemCard) && itemCard === targetSlot) || t.id === missionId;
       });
 
       // Guard: if not found in scheduled, or already in ongoing/completed — ignore
@@ -359,6 +367,7 @@ const TransportManagement = () => {
     if (isHardwareFreshInMemory) return;
 
     // Allow explicit Simulator Mode toggle (!isLiveMode && sim.running) to override past hardware flag cleanly
+    const missionIds = (ongoingItems || []).map(t => t.missionId || t.id).filter(Boolean);
     const hardwareEverSeen = missionIds.some(mid => {
       return localStorage.getItem(`hw_last_seen_${mid}`) !== null;
     });
@@ -369,10 +378,11 @@ const TransportManagement = () => {
   }, [sim?.telemetry, sim?.running, isLiveMode, normalizeTelemetry, ongoingItems]);
 
   // Auto-sync Simulator Target Mission & real route hospitals to the active in-transit transport
+  const setSimMissionContext = sim?.setMissionContext;
   useEffect(() => {
-    if (ongoingItems && ongoingItems.length > 0 && sim?.setMissionContext) {
+    if (ongoingItems && ongoingItems.length > 0 && setSimMissionContext) {
       const active = ongoingItems[0];
-      sim.setMissionContext(
+      setSimMissionContext(
         active.id || active.missionId,
         active.organType,
         active.iotBoxId,
@@ -380,7 +390,34 @@ const TransportManagement = () => {
         active.destinationHospital
       );
     }
-  }, [ongoingItems, sim]);
+  }, [ongoingItems, setSimMissionContext]);
+
+  const occupiedRfidMap = React.useMemo(() => {
+    const map = {};
+    (occupiedRfidList || []).forEach(entry => {
+      const slot = Number(entry?.slot);
+      if ([1, 2, 3].includes(slot)) {
+        map[slot] = { slot, missionId: entry.missionId, status: entry.status };
+      }
+    });
+    const registerLocal = (list, fallbackStatus) => {
+      (list || []).forEach(item => {
+        const slot = Number(item?.rfidCard);
+        if (![1, 2, 3].includes(slot)) return;
+        if (!map[slot]) {
+          map[slot] = {
+            slot,
+            missionId: item.id || item.missionId || 'Active Mission',
+            status: item.status || fallbackStatus,
+          };
+        }
+      });
+    };
+    registerLocal(ongoingItems, 'IN_TRANSIT');
+    registerLocal(scheduledItems, 'PENDING');
+    registerLocal((completedItems || []).filter(item => (item.status || '').toUpperCase() === 'ARRIVED'), 'ARRIVED');
+    return map;
+  }, [occupiedRfidList, ongoingItems, scheduledItems, completedItems]);
 
 
   const handleTransportCreated = async (newPayload) => {
@@ -395,7 +432,7 @@ const TransportManagement = () => {
         patientId:              newPayload.patientId,
         patientName:            newPayload.patientName,
         priority:               newPayload.priority,
-        assignedRfidCard:       newPayload.rfidCard || 1,
+        assignedRfidCard:       Number(newPayload.rfidCard),
       });
 
       // fetchApi already unwraps .data, so res = { mission: {...} } or { missions: [...] }
@@ -404,12 +441,16 @@ const TransportManagement = () => {
         // Hydrate frontend card with Real MongoDB ID so manual dispatch button works!
         newPayload._id = mission._id;
         newPayload.dbId = mission._id;
+        newPayload.status = mission.status || 'PENDING';
+        newPayload.rfidCard = Number(mission.assignedRfidCard ?? newPayload.rfidCard);
         
-        // Optimistically add to UI (fetchRealMissions will pick it up automatically anyway)
+        // Optimistically add to UI & lock slot (fetchRealMissions will sync automatically)
         setScheduledItems(prev => [newPayload, ...prev]);
-
-        if (sim?.triggerMilestone) {
-          sim.triggerMilestone('transport.created');
+        if ([1, 2, 3].includes(newPayload.rfidCard)) {
+          setOccupiedRfidList(prev => [
+            ...prev.filter(x => Number(x.slot) !== newPayload.rfidCard),
+            { slot: newPayload.rfidCard, missionId: newPayload.id, status: newPayload.status },
+          ]);
         }
       } else {
         console.warn('Unexpected response from createMission:', res);
@@ -461,9 +502,6 @@ const TransportManagement = () => {
         organType: transport.organType || 'KIDNEY',
         boxId: transport.iotBoxId || 'BOX-2026-FABRIC-ALPHA'
       });
-      if (sim.triggerMilestone) {
-        sim.triggerMilestone('transport.dispatched');
-      }
     }
 
     setOngoingItems(prev => [liveItem, ...prev.filter(t => t.id !== transport.id)]);
@@ -487,12 +525,12 @@ const TransportManagement = () => {
         await updateMissionWorkflow(dbId, 'complete').catch(e => console.warn('Complete step:', e));
       }
 
-      if (sim?.triggerMilestone) sim.triggerMilestone('transport.completed');
       if (sim?.stop) sim.stop();
 
       const completedItem = {
         ...transport,
         status: 'COMPLETED',
+        rfidCard: null,
         completedDate: new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', ''),
         auditStatus: 'Audit Verified',
         hash: 'a3f1b6c2d7e4f9a8b1c3d5e7f9a2b4c6d8e0f2a4b6c8d0e2f4a6b8c0d2e4f6a8',
@@ -502,6 +540,7 @@ const TransportManagement = () => {
 
       setOngoingItems(prev => prev.filter(t => t.id !== transportId && t._id !== transportId));
       setCompletedItems(prev => [completedItem, ...prev.filter(c => c.id !== transportId && c._id !== transportId)]);
+      setOccupiedRfidList(prev => prev.filter(entry => entry.missionId !== (transport.missionId || transport.id) && Number(entry.slot) !== Number(transport.rfidCard)));
       setTrackingModalData(null);
 
       // Clean up hardware-seen flag so future simulator tests are unblocked
@@ -638,6 +677,8 @@ const TransportManagement = () => {
         onTransportCreated={handleTransportCreated}
         activeHospital={activeHospital}
         scheduledItems={scheduledItems}
+        ongoingItems={ongoingItems}
+        occupiedRfidMap={occupiedRfidMap}
       />
 
       {/* 2. Scheduled Details Modal (Column 1) */}

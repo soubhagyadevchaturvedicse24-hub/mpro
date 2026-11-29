@@ -149,8 +149,8 @@ export const buildSafeBounds = (points = []) => {
  * Designed for 1–5s real hardware GPS telemetry streams:
  * 1. Continuous 60 FPS LERP glide between consecutive pings (default 2900ms for 3s ticks)
  * 2. Live speed computation (km/h) even when firmware emits raw [lat, lng]
- * 3. Road-corridor snapping (< 80m) & dynamic OSRM rerouting if vehicle detours (> 250m)
- * 4. 2-leg path splitting (Traveled + Remaining) & accurate real-time OSRM ETA
+ * 3. Throttled route leg splitting so 60fps marker animation never triggers React update storms
+ * 4. Road-corridor snapping (< 80m) & dynamic OSRM rerouting if vehicle detours (> 250m)
  */
 export const useLiveRoutePipeline = ({
   origin,       // { lat, lng, name }
@@ -164,11 +164,6 @@ export const useLiveRoutePipeline = ({
   const destLat = destination && isValidLatLng(destination.lat, destination.lng) ? Number(destination.lat) : origLat;
   const destLng = destination && isValidLatLng(destination.lat, destination.lng) ? Number(destination.lng) : origLng;
 
-  const safeOrigin = useRef({ lat: origLat, lng: origLng });
-  const safeDest   = useRef({ lat: destLat, lng: destLng });
-  safeOrigin.current = { lat: origLat, lng: origLng };
-  safeDest.current   = { lat: destLat, lng: destLng };
-
   let targetLat = origLat;
   let targetLng = origLng;
 
@@ -180,42 +175,65 @@ export const useLiveRoutePipeline = ({
     targetLng = Number(rawLivePos.lng);
   }
 
-  // ── 2. Smooth 60fps LERP + Speedometer State ──
+  // ── 2. Smooth 60fps LERP + Throttled Route Anchor + Speedometer State ──
   const [displayPos, setDisplayPos]           = useState([targetLat, targetLng]);
+  const [routeAnchor, setRouteAnchor]         = useState([targetLat, targetLng]);
   const [bearing, setBearing]                 = useState(() => calculateBearing(origLat, origLng, destLat, destLng));
   const [computedSpeedKmh, setComputedSpeedKmh] = useState(0);
 
-  const currentPosRef = useRef([targetLat, targetLng]);
-  const animRef       = useRef(null);
-  const startTimeRef  = useRef(null);
-  const startPosRef   = useRef([targetLat, targetLng]);
-  const lastPingRef   = useRef({ lat: targetLat, lng: targetLng, ts: Date.now() });
+  const currentPosRef      = useRef([targetLat, targetLng]);
+  const animRef            = useRef(null);
+  const startTimeRef       = useRef(null);
+  const startPosRef        = useRef([targetLat, targetLng]);
+  const lastPingRef        = useRef({ lat: targetLat, lng: targetLng, ts: Date.now() });
+  const lastTargetRef      = useRef({ lat: null, lng: null });
+  const lastAnchorTimeRef  = useRef(0);
 
   useEffect(() => {
-    const [startLat, startLng] = currentPosRef.current;
+    const prevTarget = lastTargetRef.current;
+    if (
+      prevTarget.lat !== null &&
+      Math.abs(prevTarget.lat - targetLat) < 1e-7 &&
+      Math.abs(prevTarget.lng - targetLng) < 1e-7
+    ) {
+      return;
+    }
+    lastTargetRef.current = { lat: targetLat, lng: targetLng };
 
-    // Derive instantaneous speed between hardware GPS fixes
+    const [startLat, startLng] = currentPosRef.current;
     const nowMs = Date.now();
     const dtHours = Math.max((nowMs - lastPingRef.current.ts) / 3_600_000, 0.0002);
     const deltaKm = haversineDistanceKm(lastPingRef.current.lat, lastPingRef.current.lng, targetLat, targetLng);
+
     if (deltaKm > 0.002 && deltaKm < 5) {
       const spd = Math.min(140, deltaKm / dtHours);
       setComputedSpeedKmh(prev => Math.round((prev * 0.35 + spd * 0.65) * 10) / 10);
       lastPingRef.current = { lat: targetLat, lng: targetLng, ts: nowMs };
     } else if (deltaKm <= 0.002 && nowMs - lastPingRef.current.ts > 6000) {
-      setComputedSpeedKmh(0);
+      setComputedSpeedKmh(prev => (prev === 0 ? prev : 0));
+    }
+
+    // Large route switch (> 15 km jump) snaps immediately rather than gliding across cities
+    const jumpKm = haversineDistanceKm(startLat, startLng, targetLat, targetLng);
+    if (jumpKm > 15) {
+      if (animRef.current) cancelAnimationFrame(animRef.current);
+      currentPosRef.current = [targetLat, targetLng];
+      lastPingRef.current = { lat: targetLat, lng: targetLng, ts: nowMs };
+      setDisplayPos([targetLat, targetLng]);
+      setRouteAnchor([targetLat, targetLng]);
+      return;
     }
 
     // Update vehicle heading when vehicle moved > 1 meter
     const distSq = Math.pow(targetLat - startLat, 2) + Math.pow(targetLng - startLng, 2);
     if (distSq > 0.00000001) {
-      setBearing(calculateBearing(startLat, startLng, targetLat, targetLng));
+      const nextBrg = calculateBearing(startLat, startLng, targetLat, targetLng);
+      setBearing(prev => (Math.abs(prev - nextBrg) < 0.5 ? prev : nextBrg));
     }
 
     startPosRef.current = [startLat, startLng];
     startTimeRef.current = performance.now();
 
-    // Linear / mild ease for continuous multi-ping sensor stream
     const animate = (now) => {
       const elapsed = now - (startTimeRef.current || now);
       const progress = Math.min(elapsed / lerpDuration, 1.0);
@@ -226,6 +244,16 @@ export const useLiveRoutePipeline = ({
 
       currentPosRef.current = [curLat, curLng];
       setDisplayPos([curLat, curLng]);
+
+      // Throttle polyline leg recalculations (~3fps or on animation end) to prevent React commit storms
+      if (progress >= 1.0 || now - lastAnchorTimeRef.current >= 350) {
+        lastAnchorTimeRef.current = now;
+        setRouteAnchor(prev => (
+          Math.abs(prev[0] - curLat) < 1e-6 && Math.abs(prev[1] - curLng) < 1e-6
+            ? prev
+            : [curLat, curLng]
+        ));
+      }
 
       if (progress < 1.0) {
         animRef.current = requestAnimationFrame(animate);
@@ -245,15 +273,18 @@ export const useLiveRoutePipeline = ({
   const [traveledPath, setTraveledPath]   = useState([]);
   const [remainingPath, setRemainingPath] = useState([]);
   const [routeMetrics, setRouteMetrics]   = useState({
-    distanceKm: 0,
-    durationMin: 0,
-    remainingKm: 0,
+    distanceKm:   0,
+    durationMin:  0,
+    remainingKm:  0,
     remainingMin: 0,
-    routeKey: '',
+    routeKey:     '',
   });
 
   const originCoords = useMemo(() => [origLat, origLng], [origLat, origLng]);
   const destCoords   = useMemo(() => [destLat, destLng], [destLat, destLng]);
+
+  const anchorLat = routeAnchor[0];
+  const anchorLng = routeAnchor[1];
 
   const routeCacheRef  = useRef(null); // { coords, distanceKm, durationMin }
   const routeKeyRef    = useRef('');
@@ -269,157 +300,170 @@ export const useLiveRoutePipeline = ({
     return points;
   }, []);
 
-  const updateRouteLegs = useCallback(async () => {
-    const orig = { lat: origLat, lng: origLng };
-    const dest = { lat: destLat, lng: destLng };
-    const cur  = displayPos;
+  useEffect(() => {
+    let cancelled = false;
 
-    const odDistKm = haversineDistanceKm(orig.lat, orig.lng, dest.lat, dest.lng);
-    if (odDistKm < 0.02) {
-      const single = [[orig.lat, orig.lng], [dest.lat, dest.lng]];
-      if (lastFullKeyRef.current !== 'same') {
-        lastFullKeyRef.current = 'same';
-        setFullRoute(single);
-      }
-      setTraveledPath([]);
-      setRemainingPath(single);
-      setRouteMetrics(prev =>
-        prev.routeKey === 'same' ? prev : { distanceKm: 0, durationMin: 1, remainingKm: 0, remainingMin: 1, routeKey: 'same' }
-      );
-      return;
-    }
+    const updateRouteLegs = async () => {
+      const orig = { lat: origLat, lng: origLng };
+      const dest = { lat: destLat, lng: destLng };
+      const cur  = [anchorLat, anchorLng];
 
-    const cacheKey = `${orig.lat.toFixed(5)},${orig.lng.toFixed(5)}->${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
-
-    try {
-      if (cacheKey !== routeKeyRef.current || !routeCacheRef.current) {
-        const fetched = await fetchOsrmRoute(orig.lng, orig.lat, dest.lng, dest.lat);
-        if (fetched) {
-          routeCacheRef.current = fetched;
-          routeKeyRef.current   = cacheKey;
-        } else {
-          routeCacheRef.current = null;
-          routeKeyRef.current   = '';
+      const odDistKm = haversineDistanceKm(orig.lat, orig.lng, dest.lat, dest.lng);
+      if (odDistKm < 0.02) {
+        if (cancelled) return;
+        const single = [[orig.lat, orig.lng], [dest.lat, dest.lng]];
+        if (lastFullKeyRef.current !== 'same') {
+          lastFullKeyRef.current = 'same';
+          setFullRoute(single);
         }
-      }
-
-      if (routeCacheRef.current && routeCacheRef.current.coords.length > 1) {
-        const { coords: route, distanceKm, durationMin } = routeCacheRef.current;
-
-        // Find closest vertex & project perpendicularly onto adjacent route segment
-        let closestIdx = 0;
-        let minDist = Infinity;
-        for (let i = 0; i < route.length; i++) {
-          const d = haversineDistanceKm(cur[0], cur[1], route[i][0], route[i][1]);
-          if (d < minDist) {
-            minDist = d;
-            closestIdx = i;
-          }
-        }
-
-        // Dynamic off-route OSRM rerouting if vehicle is > 250m from cached road
-        const nowMs = Date.now();
-        if (minDist > 0.25 && nowMs - lastRerouteRef.current > 6000) {
-          lastRerouteRef.current = nowMs;
-          const [rrRemaining, rrTraveled] = await Promise.all([
-            fetchOsrmRoute(cur[1], cur[0], dest.lng, dest.lat),
-            haversineDistanceKm(orig.lat, orig.lng, cur[0], cur[1]) > 0.25
-              ? fetchOsrmRoute(orig.lng, orig.lat, cur[1], cur[0])
-              : Promise.resolve(null),
-          ]);
-          if (rrRemaining) {
-            setTraveledPath(prev => {
-              if (rrTraveled?.coords?.length > 1) return rrTraveled.coords;
-              return prev.length > 0 ? [...prev, cur] : [[orig.lat, orig.lng], cur];
-            });
-            setRemainingPath(rrRemaining.coords);
-            setRouteMetrics({
-              distanceKm,
-              durationMin: Math.round(durationMin),
-              remainingKm: rrRemaining.distanceKm,
-              remainingMin: Math.round(rrRemaining.durationMin),
-              routeKey: cacheKey,
-            });
-            return;
-          }
-        }
-
-        const distFromOrig = haversineDistanceKm(cur[0], cur[1], orig.lat, orig.lng);
-        if (distFromOrig < 0.05) {
-          closestIdx = 0;
-        }
-
-        // Snap onto road segment smoothly when within 80m of corridor
-        let anchorPos = cur;
-        if (minDist < 0.08 && route.length > 1) {
-          const nextIdx = Math.min(route.length - 1, closestIdx + 1);
-          const prevIdx = Math.max(0, closestIdx - 1);
-          const candA = snapPointToSegment(cur, route[closestIdx], route[nextIdx]);
-          const candB = snapPointToSegment(cur, route[prevIdx], route[closestIdx]);
-          anchorPos = haversineDistanceKm(cur[0], cur[1], candA[0], candA[1]) <=
-            haversineDistanceKm(cur[0], cur[1], candB[0], candB[1])
-            ? candA
-            : candB;
-        }
-
-        const leg1 = closestIdx > 0 ? [...route.slice(0, closestIdx + 1), anchorPos] : [];
-        const leg2 = closestIdx === 0 && distFromOrig < 0.05
-          ? route
-          : [anchorPos, ...route.slice(closestIdx + 1)];
-
-        const remKm  = leg2.length > 1 ? computePolylineKm(leg2) : 0;
-        const ratio  = distanceKm > 0 ? Math.min(1, remKm / distanceKm) : 1;
-        const remMin = Math.max(1, Math.round(durationMin * ratio));
-
-        if (closestIdx < route.length - 1 && distFromOrig < 0.05) {
-          const lookAhead = Math.min(route.length - 1, closestIdx + 3);
-          setBearing(calculateBearing(route[closestIdx][0], route[closestIdx][1], route[lookAhead][0], route[lookAhead][1]));
-        }
-
-        if (lastFullKeyRef.current !== cacheKey) {
-          lastFullKeyRef.current = cacheKey;
-          setFullRoute(route);
-        }
-        setTraveledPath(leg1);
-        setRemainingPath(leg2.length > 1 ? leg2 : [anchorPos, [dest.lat, dest.lng]]);
-        const durRounded = Math.round(durationMin);
+        setTraveledPath(prev => (prev.length === 0 ? prev : []));
+        setRemainingPath(single);
         setRouteMetrics(prev =>
-          prev.routeKey === cacheKey && prev.remainingMin === remMin && prev.durationMin === durRounded
-            ? prev
-            : { distanceKm, durationMin: durRounded, remainingKm: remKm, remainingMin: remMin, routeKey: cacheKey }
+          prev.routeKey === 'same' ? prev : { distanceKm: 0, durationMin: 1, remainingKm: 0, remainingMin: 1, routeKey: 'same' }
         );
         return;
       }
-    } catch {
-      // Network / OSRM failure — fall through to straight-line fallback silently
-    }
 
-    // Straight-line fallback
-    const full = buildLegPoints([orig.lat, orig.lng], [dest.lat, dest.lng], 30);
-    const distFromOrig = haversineDistanceKm(cur[0], cur[1], orig.lat, orig.lng);
-    const leg1 = distFromOrig > 0.05 ? buildLegPoints([orig.lat, orig.lng], cur, 15) : [];
-    const leg2 = buildLegPoints(cur, [dest.lat, dest.lng], 24);
-    const remKm = computePolylineKm(leg2);
-    const estMin = Math.max(1, Math.round((remKm / 45) * 60));
+      const cacheKey = `${orig.lat.toFixed(5)},${orig.lng.toFixed(5)}->${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
 
-    const fallbackKey = `${cacheKey}-fb`;
-    if (lastFullKeyRef.current !== fallbackKey) {
-      lastFullKeyRef.current = fallbackKey;
-      setFullRoute(full);
-    }
-    setTraveledPath(leg1);
-    setRemainingPath(leg2);
-    const totalDur = Math.max(1, Math.round((odDistKm / 45) * 60));
-    setRouteMetrics(prev =>
-      prev.routeKey === fallbackKey && prev.remainingMin === estMin
-        ? prev
-        : { distanceKm: odDistKm, durationMin: totalDur, remainingKm: remKm, remainingMin: estMin, routeKey: fallbackKey }
-    );
-  }, [displayPos, origLat, origLng, destLat, destLng, buildLegPoints]);
+      try {
+        if (cacheKey !== routeKeyRef.current || !routeCacheRef.current) {
+          const fetched = await fetchOsrmRoute(orig.lng, orig.lat, dest.lng, dest.lat);
+          if (cancelled) return;
+          if (fetched) {
+            routeCacheRef.current = fetched;
+            routeKeyRef.current   = cacheKey;
+          } else {
+            routeCacheRef.current = null;
+            routeKeyRef.current   = '';
+          }
+        }
 
-  useEffect(() => {
+        if (routeCacheRef.current && routeCacheRef.current.coords.length > 1) {
+          const { coords: route, distanceKm, durationMin } = routeCacheRef.current;
+
+          let closestIdx = 0;
+          let minDist = Infinity;
+          for (let i = 0; i < route.length; i++) {
+            const d = haversineDistanceKm(cur[0], cur[1], route[i][0], route[i][1]);
+            if (d < minDist) {
+              minDist = d;
+              closestIdx = i;
+            }
+          }
+
+          // Dynamic off-route OSRM rerouting if vehicle is > 250m from cached road
+          const nowMs = Date.now();
+          if (minDist > 0.25 && nowMs - lastRerouteRef.current > 6000) {
+            lastRerouteRef.current = nowMs;
+            const [rrRemaining, rrTraveled] = await Promise.all([
+              fetchOsrmRoute(cur[1], cur[0], dest.lng, dest.lat),
+              haversineDistanceKm(orig.lat, orig.lng, cur[0], cur[1]) > 0.25
+                ? fetchOsrmRoute(orig.lng, orig.lat, cur[1], cur[0])
+                : Promise.resolve(null),
+            ]);
+            if (cancelled) return;
+            if (rrRemaining) {
+              setTraveledPath(prev => {
+                if (rrTraveled?.coords?.length > 1) return rrTraveled.coords;
+                return prev.length > 0 ? [...prev, cur] : [[orig.lat, orig.lng], cur];
+              });
+              setRemainingPath(rrRemaining.coords);
+              setRouteMetrics({
+                distanceKm,
+                durationMin: Math.round(durationMin),
+                remainingKm: rrRemaining.distanceKm,
+                remainingMin: Math.round(rrRemaining.durationMin),
+                routeKey: cacheKey,
+              });
+              return;
+            }
+          }
+
+          const distFromOrig = haversineDistanceKm(cur[0], cur[1], orig.lat, orig.lng);
+          if (distFromOrig < 0.05) {
+            closestIdx = 0;
+          }
+
+          let anchorPos = cur;
+          if (minDist < 0.08 && route.length > 1) {
+            const nextIdx = Math.min(route.length - 1, closestIdx + 1);
+            const prevIdx = Math.max(0, closestIdx - 1);
+            const candA = snapPointToSegment(cur, route[closestIdx], route[nextIdx]);
+            const candB = snapPointToSegment(cur, route[prevIdx], route[closestIdx]);
+            anchorPos = haversineDistanceKm(cur[0], cur[1], candA[0], candA[1]) <=
+              haversineDistanceKm(cur[0], cur[1], candB[0], candB[1])
+              ? candA
+              : candB;
+          }
+
+          const leg1 = closestIdx > 0 ? [...route.slice(0, closestIdx + 1), anchorPos] : [];
+          const leg2 = closestIdx === 0 && distFromOrig < 0.05
+            ? route
+            : [anchorPos, ...route.slice(closestIdx + 1)];
+
+          const remKm  = leg2.length > 1 ? computePolylineKm(leg2) : 0;
+          const ratio  = distanceKm > 0 ? Math.min(1, remKm / distanceKm) : 1;
+          const remMin = Math.max(1, Math.round(durationMin * ratio));
+
+          if (cancelled) return;
+
+          if (closestIdx < route.length - 1 && distFromOrig < 0.05) {
+            const lookAhead = Math.min(route.length - 1, closestIdx + 3);
+            const nextBrg = calculateBearing(route[closestIdx][0], route[closestIdx][1], route[lookAhead][0], route[lookAhead][1]);
+            setBearing(prev => (Math.abs(prev - nextBrg) < 0.5 ? prev : nextBrg));
+          }
+
+          if (lastFullKeyRef.current !== cacheKey) {
+            lastFullKeyRef.current = cacheKey;
+            setFullRoute(route);
+          }
+          setTraveledPath(leg1);
+          setRemainingPath(leg2.length > 1 ? leg2 : [anchorPos, [dest.lat, dest.lng]]);
+          const durRounded = Math.round(durationMin);
+          setRouteMetrics(prev =>
+            prev.routeKey === cacheKey && prev.remainingMin === remMin && prev.durationMin === durRounded
+              ? prev
+              : { distanceKm, durationMin: durRounded, remainingKm: remKm, remainingMin: remMin, routeKey: cacheKey }
+          );
+          return;
+        }
+      } catch {
+        // Network / OSRM failure — fall through to straight-line fallback silently
+      }
+
+      if (cancelled) return;
+
+      const full = buildLegPoints([orig.lat, orig.lng], [dest.lat, dest.lng], 30);
+      const distFromOrig = haversineDistanceKm(cur[0], cur[1], orig.lat, orig.lng);
+      const leg1 = distFromOrig > 0.05 ? buildLegPoints([orig.lat, orig.lng], cur, 15) : [];
+      const leg2 = buildLegPoints(cur, [dest.lat, dest.lng], 24);
+      const remKm = computePolylineKm(leg2);
+      const estMin = Math.max(1, Math.round((remKm / 45) * 60));
+
+      const fallbackKey = `${cacheKey}-fb`;
+      if (lastFullKeyRef.current !== fallbackKey) {
+        lastFullKeyRef.current = fallbackKey;
+        setFullRoute(full);
+      }
+      setTraveledPath(leg1);
+      setRemainingPath(leg2);
+      const totalDur = Math.max(1, Math.round((odDistKm / 45) * 60));
+      setRouteMetrics(prev =>
+        prev.routeKey === fallbackKey && prev.remainingMin === estMin
+          ? prev
+          : { distanceKm: odDistKm, durationMin: totalDur, remainingKm: remKm, remainingMin: estMin, routeKey: fallbackKey }
+      );
+    };
+
     updateRouteLegs();
-  }, [updateRouteLegs]);
+    return () => { cancelled = true; };
+  }, [anchorLat, anchorLng, origLat, origLng, destLat, destLng, buildLegPoints]);
+
+  const bounds = useMemo(
+    () => buildSafeBounds([[origLat, origLng], [targetLat, targetLng], [destLat, destLng]]),
+    [origLat, origLng, targetLat, targetLng, destLat, destLng]
+  );
 
   return {
     displayPos,        // [lat, lng] for smooth 60fps rendering
@@ -431,6 +475,6 @@ export const useLiveRoutePipeline = ({
     routeMetrics,      // { distanceKm, durationMin, remainingKm, remainingMin, routeKey }
     originCoords,
     destCoords,
-    bounds: buildSafeBounds([[origLat, origLng], displayPos, [destLat, destLng]]),
+    bounds,
   };
 };

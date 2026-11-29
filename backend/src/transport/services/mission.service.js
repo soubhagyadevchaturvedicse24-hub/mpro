@@ -23,6 +23,25 @@ export const createMission = async (missionData, actorId) => {
 
   missionData.boxId = box._id;
 
+  // Enforce physical 3-card RFID mutual exclusion across all active missions
+  if (missionData.assignedRfidCard !== undefined && missionData.assignedRfidCard !== null && missionData.assignedRfidCard !== '') {
+    const cardNum = Number(missionData.assignedRfidCard);
+    if (![1, 2, 3].includes(cardNum)) {
+      throw { ...TRANSPORT_ERRORS.RFID_CARD_IN_USE, message: `Invalid RFID card slot: ${missionData.assignedRfidCard}. Only cards 1, 2, and 3 exist.` };
+    }
+    const occupiedMission = await TransportMission.findOne({
+      assignedRfidCard: cardNum,
+      status: { $in: ['PENDING', 'DISPATCHED', 'IN_TRANSIT', 'ARRIVED'] },
+    }).select('missionId status');
+    if (occupiedMission) {
+      throw {
+        ...TRANSPORT_ERRORS.RFID_CARD_IN_USE,
+        message: `RFID Card ${cardNum} is already assigned to active mission ${occupiedMission.missionId} (${occupiedMission.status})`,
+      };
+    }
+    missionData.assignedRfidCard = cardNum;
+  }
+
   // Resolve hospital names → ObjectIDs if strings were passed from the frontend
   let originDoc = null;
   if (missionData.originHospitalName && !missionData.originHospital) {
@@ -171,11 +190,23 @@ export const listMissions = async ({ isNodalAdmin = false, hospitalId } = {}) =>
   }
   // Nodal officers (isNodalAdmin = true) get no filter → see all missions globally
 
-  const missions = await TransportMission.find(query)
-    .populate('originHospital destinationHospital', 'name hospitalCode address geoLocation')
-    .sort({ createdAt: -1 });
+  const [missions, activeSlotMissions] = await Promise.all([
+    TransportMission.find(query)
+      .populate('originHospital destinationHospital', 'name hospitalCode address geoLocation')
+      .sort({ createdAt: -1 }),
+    TransportMission.find({
+      status: { $in: ['PENDING', 'DISPATCHED', 'IN_TRANSIT', 'ARRIVED'] },
+      assignedRfidCard: { $in: [1, 2, 3] },
+    }).select('missionId status assignedRfidCard'),
+  ]);
 
-  return { missions };
+  const occupiedRfidCards = activeSlotMissions.map((m) => ({
+    slot: m.assignedRfidCard,
+    missionId: m.missionId,
+    status: m.status,
+  }));
+
+  return { missions, occupiedRfidCards };
 };
 
 

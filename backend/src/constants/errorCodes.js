@@ -180,6 +180,11 @@ export const TRANSPORT_ERRORS = Object.freeze({
     message: 'Transport box is not available for mission',
     status: 409,
   },
+  RFID_CARD_IN_USE: {
+    code: 'TRN_003',
+    message: 'Selected RFID card is already assigned to an active mission',
+    status: 409,
+  },
 });
 
 /**

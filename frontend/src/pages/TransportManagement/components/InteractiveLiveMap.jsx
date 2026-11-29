@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { Navigation } from 'lucide-react';
@@ -300,8 +300,14 @@ const MapViewportController = ({ fullRoute, originCoords, destCoords, displayPos
 // ─── Clean White Organ Viability Countdown Pill (Top-Right) ────────────────────
 const ViabilityOverlay = ({ organType = 'KIDNEY', missionStartedAt }) => {
   const totalHours = ORGAN_HOURS[organType] || 36;
-  const startMs    = missionStartedAt ? new Date(missionStartedAt).getTime() : NaN;
-  const validStartMs = Number.isFinite(startMs) ? startMs : Date.now();
+  const fallbackStartRef = useRef(Date.now());
+  const validStartMs = useMemo(() => {
+    if (missionStartedAt) {
+      const parsed = new Date(missionStartedAt).getTime();
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return fallbackStartRef.current;
+  }, [missionStartedAt]);
 
   const [hoursLeft, setHoursLeft] = useState(() =>
     Math.max(totalHours - (Date.now() - validStartMs) / 3_600_000, 0)
@@ -337,15 +343,25 @@ const ViabilityOverlay = ({ organType = 'KIDNEY', missionStartedAt }) => {
   );
 };
 
-// ─── Floating Blue ETA Pill beside Ambulance ───────────────────────────────────
+// ─── Floating Blue ETA Pill beside Ambulance (GPU translate3d, zero setState) ──
 const EtaPill = ({ displayPos, etaMin, map }) => {
-  const [point, setPoint] = useState(null);
+  const pillRef = useRef(null);
+  const posLat = displayPos?.[0];
+  const posLng = displayPos?.[1];
+  const label = etaMin >= 60 ? `${Math.floor(etaMin / 60)}h ${etaMin % 60}m left` : `${etaMin} min left`;
 
   useEffect(() => {
-    if (!map || !displayPos) return;
+    const el = pillRef.current;
+    if (!el || !map || !Number.isFinite(posLat) || !Number.isFinite(posLng)) return;
     const updatePoint = () => {
       try {
-        setPoint(map.latLngToContainerPoint(displayPos));
+        if (etaMin <= 0) {
+          el.style.display = 'none';
+          return;
+        }
+        const next = map.latLngToContainerPoint([posLat, posLng]);
+        el.style.display = 'block';
+        el.style.transform = `translate3d(${Math.round(next.x + 24)}px, ${Math.round(next.y - 14)}px, 0)`;
       } catch {
         // ignore if projection unavailable
       }
@@ -355,28 +371,32 @@ const EtaPill = ({ displayPos, etaMin, map }) => {
     return () => {
       map.off('move zoom viewreset zoomanim moveend zoomend', updatePoint);
     };
-  }, [map, displayPos]);
+  }, [map, posLat, posLng, etaMin]);
 
-  if (!point || etaMin <= 0) return null;
-  const label = etaMin >= 60 ? `${Math.floor(etaMin / 60)}h ${etaMin % 60}m left` : `${etaMin} min left`;
+  if (etaMin <= 0) return null;
 
   return (
-    <div style={{
-      position: 'absolute',
-      left: point.x + 24,
-      top: point.y - 14,
-      zIndex: 600,
-      background: '#2563eb',
-      color: 'white',
-      fontSize: 11,
-      fontWeight: 700,
-      padding: '4px 11px',
-      borderRadius: 20,
-      boxShadow: '0 4px 12px rgba(37,99,235,0.45)',
-      whiteSpace: 'nowrap',
-      pointerEvents: 'none',
-      fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
-    }}>
+    <div
+      ref={pillRef}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        display: 'none',
+        zIndex: 600,
+        background: '#2563eb',
+        color: 'white',
+        fontSize: 11,
+        fontWeight: 700,
+        padding: '4px 11px',
+        borderRadius: 20,
+        boxShadow: '0 4px 12px rgba(37,99,235,0.45)',
+        whiteSpace: 'nowrap',
+        pointerEvents: 'none',
+        willChange: 'transform',
+        fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+      }}
+    >
       {label}
     </div>
   );
@@ -438,9 +458,10 @@ const MapInner = ({
   const remAmberSeg   = splitB > splitA ? animatedRemaining.slice(splitA, splitB + 1) : [];
   const remTrafficSeg = remLen > splitB + 1 ? animatedRemaining.slice(splitB) : [];
 
-  const originPinIcon = createOriginPinIcon(originHosp.name);
-  const destPinIcon   = createDestinationPinIcon(destHosp.name);
-  const ambulanceIcon = createAmbulanceIcon(bearing);
+  const roundedBearing = Math.round(bearing || 0);
+  const originPinIcon = useMemo(() => createOriginPinIcon(originHosp.name), [originHosp.name]);
+  const destPinIcon   = useMemo(() => createDestinationPinIcon(destHosp.name), [destHosp.name]);
+  const ambulanceIcon = useMemo(() => createAmbulanceIcon(roundedBearing), [roundedBearing]);
 
   return (
     <>
@@ -579,8 +600,14 @@ const InteractiveLiveMap = ({
     return { lat: 20.5937, lng: 78.9629, name: name || 'Hospital', exact: false };
   }, []);
 
-  const syncOrigin = resolveHospitalSync(originHospitalData, originName, originAddress);
-  const syncDest   = resolveHospitalSync(destHospitalData, destinationName, destinationAddress);
+  const syncOrigin = useMemo(
+    () => resolveHospitalSync(originHospitalData, originName, originAddress),
+    [resolveHospitalSync, originHospitalData, originName, originAddress]
+  );
+  const syncDest = useMemo(
+    () => resolveHospitalSync(destHospitalData, destinationName, destinationAddress),
+    [resolveHospitalSync, destHospitalData, destinationName, destinationAddress]
+  );
 
   const [geocodedOrigin, setGeocodedOrigin] = useState(null);
   const [geocodedDest, setGeocodedDest]     = useState(null);
@@ -643,8 +670,8 @@ const InteractiveLiveMap = ({
     return () => { active = false; };
   }, [originName, destinationName, originAddress, destinationAddress, syncOrigin.exact, syncDest.exact]);
 
-  const originHosp = geocodedOrigin || syncOrigin;
-  const destHosp   = geocodedDest || syncDest;
+  const originHosp = useMemo(() => geocodedOrigin || syncOrigin, [geocodedOrigin, syncOrigin]);
+  const destHosp   = useMemo(() => geocodedDest || syncDest, [geocodedDest, syncDest]);
 
   // GPS source priority:
   // 1. Live ESP32 hardware telemetry
@@ -654,11 +681,11 @@ const InteractiveLiveMap = ({
   const hasSimTelemetry  = !!(sim?.telemetry && isValidLatLng(sim.telemetry.lat, sim.telemetry.lng) && sim?.running);
   const gpsUnavailable   = !hasLiveTelemetry && !hasSimTelemetry;
 
-  const rawLivePos = hasLiveTelemetry
-    ? liveTelemetry
-    : hasSimTelemetry
-      ? sim.telemetry
-      : { lat: originHosp.lat, lng: originHosp.lng };
+  const rawLivePos = useMemo(() => {
+    if (hasLiveTelemetry) return liveTelemetry;
+    if (hasSimTelemetry) return sim.telemetry;
+    return { lat: originHosp.lat, lng: originHosp.lng };
+  }, [hasLiveTelemetry, hasSimTelemetry, liveTelemetry, sim?.telemetry, originHosp.lat, originHosp.lng]);
 
   const {
     displayPos,
@@ -677,11 +704,14 @@ const InteractiveLiveMap = ({
     lerpDuration: 2900,
   });
 
-  // Notify parent modal of live OSRM distance, ETA, and derived GPS speed
+  // Notify parent modal only when derived metrics meaningfully change
+  const lastSentMetricsRef = useRef('');
   useEffect(() => {
-    if (onRouteMetrics && routeMetrics?.remainingMin > 0) {
-      onRouteMetrics({ ...routeMetrics, computedSpeedKmh });
-    }
+    if (!onRouteMetrics || !(routeMetrics?.remainingMin > 0)) return;
+    const key = `${routeMetrics.routeKey}|${routeMetrics.remainingMin}|${routeMetrics.durationMin}|${computedSpeedKmh}`;
+    if (lastSentMetricsRef.current === key) return;
+    lastSentMetricsRef.current = key;
+    onRouteMetrics({ ...routeMetrics, computedSpeedKmh });
   }, [onRouteMetrics, routeMetrics, computedSpeedKmh]);
 
   const fallbackKm = haversineDistanceKm(originCoords[0], originCoords[1], destCoords[0], destCoords[1]);

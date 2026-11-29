@@ -27,14 +27,50 @@ const calcRouteEstimate = (origHosp, destHosp) => {
   return { distance: `${roadKm.toFixed(1)} km`, duration: durText };
 };
 
-const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital, scheduledItems = [] }) => {
+const RFID_UIDS = { 1: '3913DDB7', 2: '19DB5AB7', 3: '29EE69B7' };
+
+const NewTransportModal = ({
+  isOpen,
+  onClose,
+  onTransportCreated,
+  activeHospital,
+  scheduledItems = [],
+  ongoingItems = [],
+  occupiedRfidMap = {},
+}) => {
   const sim = useSimulatorContext();
   const { isDayMode } = useTheme();
   const { hospitals: backendHospitals, loading: hospitalsLoading, refetch: refetchHospitals } = useHospitals();
 
-  const scheduledCount = (scheduledItems || []).length;
-  const assignedCards = (scheduledItems || []).map(t => Number(t.rfidCard || 1));
-  const isMaxScheduledReached = scheduledCount >= 3;
+  const slotAssignments = React.useMemo(() => {
+    const map = {};
+    [1, 2, 3].forEach((slot) => {
+      if (occupiedRfidMap?.[slot]) {
+        map[slot] = occupiedRfidMap[slot];
+      }
+    });
+    const registerItems = (items, fallbackStatus) => {
+      (items || []).forEach((t) => {
+        const slot = Number(t?.rfidCard);
+        if (![1, 2, 3].includes(slot)) return;
+        if (!map[slot]) {
+          map[slot] = {
+            slot,
+            missionId: t.id || t.missionId || 'Active Mission',
+            status: t.status || fallbackStatus,
+          };
+        }
+      });
+    };
+    registerItems(ongoingItems, 'IN_TRANSIT');
+    registerItems(scheduledItems, 'PENDING');
+    return map;
+  }, [occupiedRfidMap, ongoingItems, scheduledItems]);
+
+  const availableCards = [1, 2, 3].filter((slot) => !slotAssignments[slot]);
+  const assignedCardsKey = [1, 2, 3].filter((slot) => Boolean(slotAssignments[slot])).join(',');
+  const firstAvailableCard = availableCards[0] ?? '';
+  const isMaxScheduledReached = availableCards.length === 0;
 
   const allHospitals = backendHospitals.filter(h => {
     const status = (h.status || 'APPROVED').toUpperCase();
@@ -67,14 +103,23 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
     };
   });
 
-  // Re-initialize when modal opens — auto-select unassigned RFID card slot
+  // Re-initialize hospital list when modal opens
   useEffect(() => {
     if (isOpen) {
       refetchHospitals();
-      const firstAvailableCard = [1, 2, 3].find(c => !assignedCards.includes(c)) || 1;
-      setFormData(prev => ({ ...prev, rfidCard: firstAvailableCard }));
     }
-  }, [isOpen]);
+  }, [isOpen, refetchHospitals]);
+
+  // Always auto-select an unassigned RFID card slot when modal opens or active slots change
+  useEffect(() => {
+    if (!isOpen) return;
+    setFormData(prev => {
+      const currentNum = Number(prev.rfidCard);
+      const isCurrentOccupied = ![1, 2, 3].includes(currentNum) || Boolean(slotAssignments[currentNum]);
+      if (!isCurrentOccupied) return prev;
+      return { ...prev, rfidCard: firstAvailableCard };
+    });
+  }, [isOpen, firstAvailableCard, assignedCardsKey, slotAssignments]);
 
   // Sync origin and destination when hospital list arrives or updates
   useEffect(() => {
@@ -146,7 +191,10 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
         duration: est.duration,
       }));
     } else {
-      setFormData(prev => ({ ...prev, [name]: value }));
+      setFormData(prev => ({
+        ...prev,
+        [name]: name === 'rfidCard' ? (value === '' ? '' : Number(value)) : value,
+      }));
     }
   };
 
@@ -157,7 +205,8 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
     formData.destination && 
     formData.priority && 
     formData.iotBoxId &&
-    formData.rfidCard;
+    [1, 2, 3].includes(Number(formData.rfidCard)) &&
+    !slotAssignments[Number(formData.rfidCard)];
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -171,7 +220,7 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
     const newTransportPayload = {
       ...formData,
       id: newId,
-      rfidCard: Number(formData.rfidCard || 1),
+      rfidCard: Number(formData.rfidCard),
       requestedPickup: `${dateStr}, ${timeStr}`,
       date: dateStr,
       time: timeStr,
@@ -217,7 +266,7 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
       distance: est.distance,
       duration: est.duration,
       iotBoxId: 'IOT-' + Math.floor(70000 + Math.random() * 9000),
-      rfidCard: 1,
+      rfidCard: firstAvailableCard,
     });
   };
 
@@ -297,6 +346,21 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
           isDayMode ? 'bg-[#F8FAFC]' : 'bg-[#060B14]'
         }`}>
           <form id="transport-creation-form" onSubmit={handleSubmit} className="space-y-3.5 pb-12">
+            {isMaxScheduledReached && (
+              <div className={`p-3.5 rounded-xl border flex items-start gap-3 text-xs ${
+                isDayMode
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-rose-950/50 border-rose-800/70 text-rose-200'
+              }`}>
+                <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-500" />
+                <div>
+                  <div className="font-bold">All 3 Physical RFID Cards Are Currently In Use</div>
+                  <p className="mt-0.5 opacity-90">
+                    Cards 1–3 are locked by active Scheduled / In-Transit missions ({[1, 2, 3].map(s => `Card ${s}: ${slotAssignments[s]?.missionId}`).join(', ')}). Mark an active mission completed to release a card before creating another transport.
+                  </p>
+                </div>
+              </div>
+            )}
             
             {/* 1. Patient & Recipient Specs */}
             <div className={cardStyle}>
@@ -611,26 +675,41 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
 
                 {/* RFID Card Assignment */}
               <div className="mt-3">
-                <label className={labelStyle}>Assign RFID Card<RequiredStar/></label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className={`${labelStyle} mb-0`}>Assign RFID Card<RequiredStar/></label>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                    availableCards.length > 0
+                      ? (isDayMode ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60')
+                      : (isDayMode ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-rose-950/60 text-rose-300 border-rose-700/60')
+                  }`}>
+                    {availableCards.length} of 3 Available
+                  </span>
+                </div>
                 <select
                   name="rfidCard"
                   required
+                  disabled={isMaxScheduledReached}
                   value={formData.rfidCard}
                   onChange={handleChange}
-                  className={`${selectStyle} font-bold`}
+                  className={`${selectStyle} font-bold disabled:opacity-60 disabled:cursor-not-allowed`}
                 >
-                  <option value={1} disabled={assignedCards.includes(1)}>
-                    🔑 RFID Card 1 (UID: 3913DDB7) {assignedCards.includes(1) ? '— ⛔ Currently Assigned' : '— ✅ Available'}
-                  </option>
-                  <option value={2} disabled={assignedCards.includes(2)}>
-                    🔑 RFID Card 2 (UID: 19DB5AB7) {assignedCards.includes(2) ? '— ⛔ Currently Assigned' : '— ✅ Available'}
-                  </option>
-                  <option value={3} disabled={assignedCards.includes(3)}>
-                    🔑 RFID Card 3 (UID: 29EE69B7) {assignedCards.includes(3) ? '— ⛔ Currently Assigned' : '— ✅ Available'}
-                  </option>
+                  {isMaxScheduledReached && (
+                    <option value="">⛔ All 3 RFID Cards Occupied — Complete an active mission first</option>
+                  )}
+                  {[1, 2, 3].map((slot) => {
+                    const assignee = slotAssignments[slot];
+                    const statusTag = assignee
+                      ? (assignee.status === 'PENDING' ? 'Scheduled' : assignee.status === 'ARRIVED' ? 'Arrived' : 'In-Transit')
+                      : null;
+                    return (
+                      <option key={slot} value={slot} disabled={Boolean(assignee)}>
+                        🔑 RFID Card {slot} (UID: {RFID_UIDS[slot]}) {assignee ? `— ⛔ Assigned to ${assignee.missionId} (${statusTag})` : '— ✅ Available'}
+                      </option>
+                    );
+                  })}
                 </select>
-                <p className={`mt-1.5 text-[10px] ${isDayMode ? 'text-gray-400' : 'text-slate-500'}`}>
-                  Each physical RFID card corresponds to 1 hardware container. Only unassigned cards can be selected.
+                <p className={`mt-1.5 text-[10px] ${isDayMode ? 'text-gray-500' : 'text-slate-400'}`}>
+                  Only 3 physical RFID cards exist across all Scheduled &amp; In-Transit missions. Occupied cards unlock once completed.
                 </p>
               </div>
 
@@ -681,7 +760,8 @@ const NewTransportModal = ({ isOpen, onClose, onTransportCreated, activeHospital
           <button 
             type="submit" 
             form="transport-creation-form"
-            className={`px-6 py-2.5 rounded-xl text-xs font-bold active:scale-[0.98] transition-all shadow-md border flex items-center gap-2 ${
+            disabled={!isFormValid || isMaxScheduledReached}
+            className={`px-6 py-2.5 rounded-xl text-xs font-bold active:scale-[0.98] transition-all shadow-md border flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed ${
               isDayMode 
                 ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/20 border-transparent' 
                 : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-emerald-500/25 border-emerald-400/20'
