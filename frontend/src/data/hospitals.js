@@ -27,6 +27,8 @@ const CITY_COORDINATES = {
 
 const VERIFIED_HOSPITAL_COORDS = [
   { match: ['aiims raipur', 'tatibandh'],                     lat: 21.2561, lng: 81.5789 },
+  { match: ['ramkrishna care', 'pachpedi', 'pachpedhi'],     lat: 21.2131, lng: 81.6537 },
+  { match: ['ambedkar memorial', 'mekahara', 'moudhapara'],  lat: 21.2497, lng: 81.6400 },
   { match: ['jln hospital', 'jawaharlal nehru', 'sector 9'], lat: 21.1887, lng: 81.3154 },
   { match: ['apollo bsr', 'smriti nagar'],                  lat: 21.2162, lng: 81.3233 },
   { match: ['shri shankaracharya medical'],                  lat: 21.2100, lng: 81.4350 },

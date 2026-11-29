@@ -73,7 +73,7 @@ const fetchApi = async (endpoint, options = {}, isRetry = false) => {
 
 // --- Endpoints ---
 
-export const getHospitals = () => fetchApi('/hospitals');
+export const getHospitals = () => fetchApi('/hospitals?limit=100');
 export const createHospital = (data) => fetchApi('/hospitals', { method: 'POST', body: JSON.stringify(data) });
 
 export const getDonors = () => fetchApi('/donors');

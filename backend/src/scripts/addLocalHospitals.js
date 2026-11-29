@@ -111,6 +111,42 @@ import { generateAndEncryptKeyPair } from '../utils/eccKeyPair.util.js';
       type:        'PRIVATE',
       capabilities:['KIDNEY', 'LIVER', 'HEART'],
     },
+    {
+      code:        'HOS-RAI-RKC01',
+      name:        'Ramkrishna CARE Hospital Raipur',
+      shortName:   'Ramkrishna CARE',
+      tradeName:   'Ramkrishna CARE Hospitals, Aurobindo Enclave',
+      email:       'transplant@ramkrishnacare.in',
+      password:    'CareRaipur@2026',
+      phone:       '7716165656',
+      street:      'Aurobindo Enclave, Pachpedhi Naka, Dhamtari Road',
+      city:        'Raipur',
+      state:       'Chhattisgarh',
+      pincode:     '492001',
+      coordinates: [81.6537, 21.2131],   // [lng, lat] Pachpedhi Naka, Dhamtari Rd, Raipur
+      license:     'LIC-CG-RKC-01',
+      reg:         'REG-CG-RKC-01',
+      type:        'PRIVATE',
+      capabilities:['KIDNEY', 'LIVER', 'HEART', 'CORNEA'],
+    },
+    {
+      code:        'HOS-RAI-BRAM1',
+      name:        'Dr. B.R. Ambedkar Memorial Hospital Raipur',
+      shortName:   'Ambedkar Mekahara',
+      tradeName:   'Dr. Bhimrao Ambedkar Memorial Hospital (Mekahara), Raipur',
+      email:       'transplant@ambedkarraipur.in',
+      password:    'MekaharaCg@2026',
+      phone:       '7712890122',
+      street:      'Jail Road, Moudhapara',
+      city:        'Raipur',
+      state:       'Chhattisgarh',
+      pincode:     '492001',
+      coordinates: [81.6400, 21.2497],   // [lng, lat] Jail Road, Moudhapara, Raipur
+      license:     'LIC-CG-BRAM-01',
+      reg:         'REG-CG-BRAM-01',
+      type:        'GOVERNMENT',
+      capabilities:['KIDNEY', 'LIVER', 'CORNEA'],
+    },
   ];
 
   for (const h of hospitals) {
