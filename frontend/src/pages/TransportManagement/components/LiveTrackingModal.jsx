@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { motion } from 'framer-motion';
 import {
   X, Activity, Clock, RotateCw, BatteryCharging, Thermometer, Lock,
   MapPin, AlertTriangle, CheckCircle2, Bell, Hourglass, Radio, ShieldCheck
@@ -58,6 +59,9 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
   const [lastUpdatedTime, setLastUpdatedTime] = useState(formatTimestamp);
   const [isOffline, setIsOffline] = useState(false);
   const [routeMetrics, setRouteMetrics] = useState(null);
+  const [emergencyBusy, setEmergencyBusy] = useState(false);
+  const [arrivingBusy, setArrivingBusy] = useState(false);
+  const [actionToast, setActionToast] = useState(null);
 
   const lastTelemetryMsRef = React.useRef(Date.now());
   const telemetrySourceRef = React.useRef('none');
@@ -67,7 +71,8 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
       if (
         prev &&
         prev.remainingMin === metrics.remainingMin &&
-        prev.routeKey === metrics.routeKey
+        prev.routeKey === metrics.routeKey &&
+        prev.computedSpeedKmh === metrics.computedSpeedKmh
       ) {
         return prev;
       }
@@ -282,16 +287,27 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
   );
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(6px)',
-      zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    }}>
-      <div style={{
-        background: surface.modalBg, borderRadius: 22, boxShadow: '0 32px 80px rgba(15,23,42,0.28)',
-        width: '100%', maxWidth: 1140, maxHeight: '92vh', display: 'flex', flexDirection: 'column',
-        overflow: 'hidden', border: `1px solid ${surface.cardBorder}`,
-      }}>
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18 }}
+      onClick={(e) => { if (e.target === e.currentTarget && onClose) onClose(); }}
+      style={{
+        position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(6px)',
+        zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+        style={{
+          background: surface.modalBg, borderRadius: 22, boxShadow: '0 32px 80px rgba(15,23,42,0.28)',
+          width: '100%', maxWidth: 1140, maxHeight: '92vh', display: 'flex', flexDirection: 'column',
+          overflow: 'hidden', border: `1px solid ${surface.cardBorder}`,
+        }}
+      >
 
         {/* ── Modal Header ── */}
         <div style={{
@@ -471,7 +487,11 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
                   icon={<MapPin size={12} color="#3b82f6" />}
                   label="GPS"
                   value={hasValidGps ? `${effectiveTelemetry.lat.toFixed(2)}°N` : 'Standby'}
-                  sub={effectiveTelemetry?.speedKmh ? `${effectiveTelemetry.speedKmh.toFixed(1)} km/h` : 'At Origin'}
+                  sub={
+                    (effectiveTelemetry?.speedKmh || routeMetrics?.computedSpeedKmh) > 0
+                      ? `${Number(effectiveTelemetry?.speedKmh || routeMetrics?.computedSpeedKmh).toFixed(1)} km/h`
+                      : hasValidGps ? '0.0 km/h' : 'At Origin'
+                  }
                   valueColor={surface.tileValue}
                 />
                 <SensorTile
@@ -539,6 +559,27 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
           </div>
         </div>
 
+        {/* ── Inline Action Toast Banner (Emergency / API feedback, zero blocking alert()) ── */}
+        {actionToast && (
+          <div style={{
+            padding: '8px 24px',
+            background: actionToast.ok ? '#ecfdf5' : '#fef2f2',
+            borderTop: `1px solid ${actionToast.ok ? '#a7f3d0' : '#fecaca'}`,
+            color: actionToast.ok ? '#047857' : '#b91c1c',
+            fontSize: 12, fontWeight: 700,
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          }}>
+            <span>{actionToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionToast(null)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontWeight: 800, fontSize: 13 }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* ── Single Unified Footer Bar (Matches Screenshot 2) ── */}
         <div style={{
           padding: '12px 24px', borderTop: `1px solid ${surface.headerBorder}`,
@@ -560,41 +601,57 @@ const LiveTrackingModal = ({ isOpen, onClose, transportData, onMarkAsDone, liveT
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <button
               type="button"
+              disabled={emergencyBusy}
               onClick={async () => {
+                setEmergencyBusy(true);
+                setActionToast(null);
                 try {
                   const { reportEmergency } = await import('../../../services/api');
                   await reportEmergency(data.id, 'Manual emergency reported from Tracking Dashboard.');
-                  alert('Emergency alert dispatched and notarized!');
+                  setActionToast({ ok: true, text: 'Emergency alert dispatched and notarized on blockchain.' });
                 } catch {
-                  alert('Failed to dispatch emergency alert.');
+                  setActionToast({ ok: false, text: 'Could not dispatch emergency alert — check backend connection.' });
+                } finally {
+                  setEmergencyBusy(false);
                 }
               }}
               style={{
                 display: 'flex', alignItems: 'center', gap: 6,
                 padding: '8px 16px', borderRadius: 10, border: '1px solid #fecaca',
                 background: isDayMode ? 'white' : '#1e293b', color: '#dc2626', fontWeight: 700, fontSize: 12,
-                cursor: 'pointer',
+                cursor: emergencyBusy ? 'wait' : 'pointer', opacity: emergencyBusy ? 0.65 : 1,
+                transition: 'all 0.15s',
               }}
             >
-              <AlertTriangle size={14} /> Report Emergency
+              <AlertTriangle size={14} /> {emergencyBusy ? 'Dispatching…' : 'Report Emergency'}
             </button>
             <button
               type="button"
-              onClick={() => { if (onMarkAsDone) onMarkAsDone(data.id); }}
+              disabled={arrivingBusy}
+              onClick={async () => {
+                if (!onMarkAsDone || arrivingBusy) return;
+                setArrivingBusy(true);
+                try {
+                  await onMarkAsDone(data.id);
+                } finally {
+                  setArrivingBusy(false);
+                }
+              }}
               style={{
                 display: 'flex', alignItems: 'center', gap: 6,
                 padding: '9px 22px', borderRadius: 10, border: 'none',
                 background: '#2563eb', color: 'white', fontWeight: 700, fontSize: 12,
-                cursor: 'pointer', boxShadow: '0 3px 12px rgba(37,99,235,0.35)',
+                cursor: arrivingBusy ? 'wait' : 'pointer', opacity: arrivingBusy ? 0.75 : 1,
+                boxShadow: '0 3px 12px rgba(37,99,235,0.35)', transition: 'all 0.15s',
               }}
             >
-              <CheckCircle2 size={14} /> Mark as Arrived
+              <CheckCircle2 size={14} /> {arrivingBusy ? 'Confirming…' : 'Mark as Arrived'}
             </button>
           </div>
         </div>
 
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };
 

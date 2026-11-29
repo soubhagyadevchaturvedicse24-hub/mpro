@@ -659,6 +659,7 @@ const InteractiveLiveMap = ({
   const {
     displayPos,
     bearing,
+    computedSpeedKmh,
     fullRoute,
     traveledPath,
     remainingPath,
@@ -669,15 +670,15 @@ const InteractiveLiveMap = ({
     origin: originHosp,
     destination: destHosp,
     rawLivePos,
-    lerpDuration: 2000,
+    lerpDuration: 2900,
   });
 
-  // Notify parent modal of live OSRM distance & ETA
+  // Notify parent modal of live OSRM distance, ETA, and derived GPS speed
   useEffect(() => {
     if (onRouteMetrics && routeMetrics?.remainingMin > 0) {
-      onRouteMetrics(routeMetrics);
+      onRouteMetrics({ ...routeMetrics, computedSpeedKmh });
     }
-  }, [onRouteMetrics, routeMetrics]);
+  }, [onRouteMetrics, routeMetrics, computedSpeedKmh]);
 
   const fallbackKm = haversineDistanceKm(originCoords[0], originCoords[1], destCoords[0], destCoords[1]);
   const etaMin = routeMetrics?.remainingMin > 0

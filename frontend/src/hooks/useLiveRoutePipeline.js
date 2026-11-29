@@ -50,6 +50,19 @@ const computePolylineKm = (points = []) => {
 };
 
 /**
+ * Projects point P onto line segment AB in equirectangular local coordinates.
+ * Returns the closest snapped [lat, lng] on segment AB.
+ */
+const snapPointToSegment = (p, a, b) => {
+  const dx = b[1] - a[1];
+  const dy = b[0] - a[0];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-14) return a;
+  const t = Math.max(0, Math.min(1, ((p[1] - a[1]) * dx + (p[0] - a[0]) * dy) / lenSq));
+  return [a[0] + t * dy, a[1] + t * dx];
+};
+
+/**
  * Calculates geographical bearing (angle in degrees 0..360) between two coordinates.
  */
 export const calculateBearing = (startLat, startLng, destLat, destLng) => {
@@ -88,17 +101,17 @@ export const buildSafeBounds = (points = []) => {
 /**
  * Ultra-robust 3-Point Live Route Pipeline Hook
  *
- * Manages:
- * 1. Safe coordinate fallback & validation
- * 2. 60 FPS LERP position interpolation (gliding between pings)
- * 3. Bearing/Heading angle computation (with initial route-tangent heading)
- * 4. Cached OSRM driving route + split into Traveled & Remaining legs + live ETA
+ * Designed for 1–5s real hardware GPS telemetry streams:
+ * 1. Continuous 60 FPS LERP glide between consecutive pings (default 2900ms for 3s ticks)
+ * 2. Live speed computation (km/h) even when firmware emits raw [lat, lng]
+ * 3. Road-corridor snapping (< 80m) & dynamic OSRM rerouting if vehicle detours (> 250m)
+ * 4. 2-leg path splitting (Traveled + Remaining) & accurate real-time OSRM ETA
  */
 export const useLiveRoutePipeline = ({
   origin,       // { lat, lng, name }
   destination,  // { lat, lng, name }
   rawLivePos,   // { lat, lng } or [lat, lng]
-  lerpDuration = 2000,
+  lerpDuration = 2900,
 }) => {
   // ── 1. Extract and sanitize coordinates ──
   const origLat = origin && isValidLatLng(origin.lat, origin.lng) ? Number(origin.lat) : 20.5937;
@@ -111,7 +124,6 @@ export const useLiveRoutePipeline = ({
   safeOrigin.current = { lat: origLat, lng: origLng };
   safeDest.current   = { lat: destLat, lng: destLng };
 
-  // Parse raw live position
   let targetLat = origLat;
   let targetLng = origLng;
 
@@ -123,20 +135,33 @@ export const useLiveRoutePipeline = ({
     targetLng = Number(rawLivePos.lng);
   }
 
-  // ── 2. Smooth LERP State ──
-  const [displayPos, setDisplayPos] = useState([targetLat, targetLng]);
-  const [bearing, setBearing] = useState(() => calculateBearing(origLat, origLng, destLat, destLng));
+  // ── 2. Smooth 60fps LERP + Speedometer State ──
+  const [displayPos, setDisplayPos]           = useState([targetLat, targetLng]);
+  const [bearing, setBearing]                 = useState(() => calculateBearing(origLat, origLng, destLat, destLng));
+  const [computedSpeedKmh, setComputedSpeedKmh] = useState(0);
 
   const currentPosRef = useRef([targetLat, targetLng]);
   const animRef       = useRef(null);
   const startTimeRef  = useRef(null);
   const startPosRef   = useRef([targetLat, targetLng]);
+  const lastPingRef   = useRef({ lat: targetLat, lng: targetLng, ts: Date.now() });
 
-  // Trigger LERP animation when target position changes
   useEffect(() => {
     const [startLat, startLng] = currentPosRef.current;
 
-    // Compute bearing if vehicle moved noticeably (> 1 meter)
+    // Derive instantaneous speed between hardware GPS fixes
+    const nowMs = Date.now();
+    const dtHours = Math.max((nowMs - lastPingRef.current.ts) / 3_600_000, 0.0002);
+    const deltaKm = haversineDistanceKm(lastPingRef.current.lat, lastPingRef.current.lng, targetLat, targetLng);
+    if (deltaKm > 0.002 && deltaKm < 5) {
+      const spd = Math.min(140, deltaKm / dtHours);
+      setComputedSpeedKmh(prev => Math.round((prev * 0.35 + spd * 0.65) * 10) / 10);
+      lastPingRef.current = { lat: targetLat, lng: targetLng, ts: nowMs };
+    } else if (deltaKm <= 0.002 && nowMs - lastPingRef.current.ts > 6000) {
+      setComputedSpeedKmh(0);
+    }
+
+    // Update vehicle heading when vehicle moved > 1 meter
     const distSq = Math.pow(targetLat - startLat, 2) + Math.pow(targetLng - startLng, 2);
     if (distSq > 0.00000001) {
       setBearing(calculateBearing(startLat, startLng, targetLat, targetLng));
@@ -145,12 +170,11 @@ export const useLiveRoutePipeline = ({
     startPosRef.current = [startLat, startLng];
     startTimeRef.current = performance.now();
 
+    // Linear / mild ease for continuous multi-ping sensor stream
     const animate = (now) => {
       const elapsed = now - (startTimeRef.current || now);
       const progress = Math.min(elapsed / lerpDuration, 1.0);
-
-      // Smooth step easing (cubic easeOut)
-      const ease = 1 - Math.pow(1 - progress, 3);
+      const ease = 1 - Math.pow(1 - progress, 2.2);
 
       const curLat = startPosRef.current[0] + (targetLat - startPosRef.current[0]) * ease;
       const curLng = startPosRef.current[1] + (targetLng - startPosRef.current[1]) * ease;
@@ -171,7 +195,7 @@ export const useLiveRoutePipeline = ({
     };
   }, [targetLat, targetLng, lerpDuration]);
 
-  // ── 3. OSRM Route Segment Generators & Cache ──
+  // ── 3. OSRM Route Segment Generators, Road-Snap & Reroute Cache ──
   const [fullRoute, setFullRoute]         = useState([]);
   const [traveledPath, setTraveledPath]   = useState([]);
   const [remainingPath, setRemainingPath] = useState([]);
@@ -186,10 +210,10 @@ export const useLiveRoutePipeline = ({
   const originCoords = useMemo(() => [origLat, origLng], [origLat, origLng]);
   const destCoords   = useMemo(() => [destLat, destLng], [destLat, destLng]);
 
-  // Cache keyed by "origLat,origLng->destLat,destLng"
   const routeCacheRef  = useRef(null); // { coords, distanceKm, durationMin }
   const routeKeyRef    = useRef('');
   const lastFullKeyRef = useRef('');
+  const lastRerouteRef = useRef(0);
 
   const buildLegPoints = useCallback((from, to, steps = 24) => {
     const points = [];
@@ -200,13 +224,11 @@ export const useLiveRoutePipeline = ({
     return points;
   }, []);
 
-  // Dynamically fetch/split the OSRM driving route into Traveled + Remaining legs
   const updateRouteLegs = useCallback(async () => {
     const orig = { lat: origLat, lng: origLng };
     const dest = { lat: destLat, lng: destLng };
     const cur  = displayPos;
 
-    // Guard against identical coordinates
     const odDistKm = haversineDistanceKm(orig.lat, orig.lng, dest.lat, dest.lng);
     if (odDistKm < 0.02) {
       const single = [[orig.lat, orig.lng], [dest.lat, dest.lng]];
@@ -225,7 +247,6 @@ export const useLiveRoutePipeline = ({
     const cacheKey = `${orig.lat.toFixed(5)},${orig.lng.toFixed(5)}->${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
 
     try {
-      // Fetch OSRM route only when origin/destination changes (not on every GPS ping)
       if (cacheKey !== routeKeyRef.current || !routeCacheRef.current) {
         const url = `https://router.project-osrm.org/route/v1/driving/${orig.lng},${orig.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`;
         const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
@@ -233,7 +254,6 @@ export const useLiveRoutePipeline = ({
 
         const routeObj = data?.routes?.[0];
         if (routeObj?.geometry?.coordinates?.length > 1) {
-          // OSRM returns [lng, lat] — convert to Leaflet [lat, lng]
           const coords = routeObj.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
           const distanceKm  = routeObj.distance > 0 ? routeObj.distance / 1000 : computePolylineKm(coords);
           const durationMin = routeObj.duration > 0 ? Math.max(1, routeObj.duration / 60) : Math.max(1, (distanceKm / 40) * 60);
@@ -248,7 +268,7 @@ export const useLiveRoutePipeline = ({
       if (routeCacheRef.current && routeCacheRef.current.coords.length > 1) {
         const { coords: route, distanceKm, durationMin } = routeCacheRef.current;
 
-        // Check if current GPS is reasonably near the route corridor
+        // Find closest vertex & project perpendicularly onto adjacent route segment
         let closestIdx = 0;
         let minDist = Infinity;
         for (let i = 0; i < route.length; i++) {
@@ -259,25 +279,65 @@ export const useLiveRoutePipeline = ({
           }
         }
 
-        // If vehicle is right at origin (stationary before dispatch), split cleanly at 0
+        // Dynamic off-route OSRM rerouting if driver detours > 250m from cached route (throttled to every 6s)
+        const nowMs = Date.now();
+        if (minDist > 0.25 && nowMs - lastRerouteRef.current > 6000) {
+          lastRerouteRef.current = nowMs;
+          try {
+            const rerouteUrl = `https://router.project-osrm.org/route/v1/driving/${cur[1]},${cur[0]};${dest.lng},${dest.lat}?overview=full&geometries=geojson`;
+            const rrRes = await fetch(rerouteUrl, { signal: AbortSignal.timeout(5000) });
+            const rrData = await rrRes.json();
+            const rrObj = rrData?.routes?.[0];
+            if (rrObj?.geometry?.coordinates?.length > 1) {
+              const newRemaining = rrObj.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+              const remKm  = rrObj.distance > 0 ? rrObj.distance / 1000 : computePolylineKm(newRemaining);
+              const remMin = rrObj.duration > 0 ? Math.max(1, Math.round(rrObj.duration / 60)) : Math.max(1, Math.round((remKm / 40) * 60));
+              setTraveledPath(prev => (prev.length > 0 ? [...prev, cur] : [[orig.lat, orig.lng], cur]));
+              setRemainingPath(newRemaining);
+              setRouteMetrics({
+                distanceKm,
+                durationMin: Math.round(durationMin),
+                remainingKm: remKm,
+                remainingMin: remMin,
+                routeKey: cacheKey,
+              });
+              return;
+            }
+          } catch {
+            // keep existing route if reroute request fails
+          }
+        }
+
         const distFromOrig = haversineDistanceKm(cur[0], cur[1], orig.lat, orig.lng);
         if (distFromOrig < 0.05) {
           closestIdx = 0;
         }
 
-        const leg1 = closestIdx > 0 ? [...route.slice(0, closestIdx + 1), cur] : [];
+        // Snap onto road segment smoothly when within 80m of corridor
+        let anchorPos = cur;
+        if (minDist < 0.08 && route.length > 1) {
+          const nextIdx = Math.min(route.length - 1, closestIdx + 1);
+          const prevIdx = Math.max(0, closestIdx - 1);
+          const candA = snapPointToSegment(cur, route[closestIdx], route[nextIdx]);
+          const candB = snapPointToSegment(cur, route[prevIdx], route[closestIdx]);
+          anchorPos = haversineDistanceKm(cur[0], cur[1], candA[0], candA[1]) <=
+            haversineDistanceKm(cur[0], cur[1], candB[0], candB[1])
+            ? candA
+            : candB;
+        }
+
+        const leg1 = closestIdx > 0 ? [...route.slice(0, closestIdx + 1), anchorPos] : [];
         const leg2 = closestIdx === 0 && distFromOrig < 0.05
           ? route
-          : [cur, ...route.slice(closestIdx + 1)];
+          : [anchorPos, ...route.slice(closestIdx + 1)];
 
         const remKm  = leg2.length > 1 ? computePolylineKm(leg2) : 0;
         const ratio  = distanceKm > 0 ? Math.min(1, remKm / distanceKm) : 1;
         const remMin = Math.max(1, Math.round(durationMin * ratio));
 
-        // Orient stationary ambulance along starting road segment so it points down the road
         if (closestIdx < route.length - 1 && distFromOrig < 0.05) {
-          const nextIdx = Math.min(route.length - 1, closestIdx + 3);
-          setBearing(calculateBearing(route[closestIdx][0], route[closestIdx][1], route[nextIdx][0], route[nextIdx][1]));
+          const lookAhead = Math.min(route.length - 1, closestIdx + 3);
+          setBearing(calculateBearing(route[closestIdx][0], route[closestIdx][1], route[lookAhead][0], route[lookAhead][1]));
         }
 
         if (lastFullKeyRef.current !== cacheKey) {
@@ -285,7 +345,7 @@ export const useLiveRoutePipeline = ({
           setFullRoute(route);
         }
         setTraveledPath(leg1);
-        setRemainingPath(leg2.length > 1 ? leg2 : [cur, [dest.lat, dest.lng]]);
+        setRemainingPath(leg2.length > 1 ? leg2 : [anchorPos, [dest.lat, dest.lng]]);
         const durRounded = Math.round(durationMin);
         setRouteMetrics(prev =>
           prev.routeKey === cacheKey && prev.remainingMin === remMin && prev.durationMin === durRounded
@@ -325,10 +385,10 @@ export const useLiveRoutePipeline = ({
     updateRouteLegs();
   }, [updateRouteLegs]);
 
-  // Return complete pipeline state
   return {
     displayPos,        // [lat, lng] for smooth 60fps rendering
-    bearing,           // angle in degrees (0..360)
+    bearing,           // heading degrees (0..360)
+    computedSpeedKmh,  // smoothed real speed from consecutive GPS fixes
     fullRoute,         // Complete Origin -> Destination waypoints
     traveledPath,      // Origin -> Current Live Position
     remainingPath,     // Current Live Position -> Destination
