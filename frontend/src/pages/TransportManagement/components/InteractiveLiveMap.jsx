@@ -1,10 +1,96 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
+import { Navigation } from 'lucide-react';
 import { useSimulatorContext } from '../../../context/SimulatorContext';
 import { getHospitalByName } from '../../../data/hospitals';
 import { useTheme } from '../../../context/ThemeContext';
 import { useLiveRoutePipeline } from '../../../hooks/useLiveRoutePipeline';
+
+// Organ cold-ischemia hours (mirrors backend organDefaults.js)
+const ORGAN_HOURS = {
+  KIDNEY: 36, LIVER: 12, HEART: 6, LUNGS: 8, PANCREAS: 18, CORNEA: 336,
+};
+const ORGAN_EMOJI = {
+  KIDNEY: '🫘', LIVER: '🫀', HEART: '❤️', LUNGS: '🫁', PANCREAS: '🧬', CORNEA: '👁️',
+};
+
+// ── Organ viability countdown overlay (top-right of map) ──
+const ViabilityOverlay = ({ organType = 'KIDNEY', missionStartedAt }) => {
+  const totalHours = ORGAN_HOURS[organType] || 36;
+  const startMs    = missionStartedAt ? new Date(missionStartedAt).getTime() : Date.now();
+
+  const [hoursLeft, setHoursLeft] = useState(() => {
+    const elapsedH = (Date.now() - startMs) / 3_600_000;
+    return Math.max(totalHours - elapsedH, 0);
+  });
+
+  useEffect(() => {
+    const computeLeft = () => {
+      const elapsedH = (Date.now() - startMs) / 3_600_000;
+      return Math.max(totalHours - elapsedH, 0);
+    };
+    const id = setInterval(() => setHoursLeft(computeLeft()), 60_000);
+    return () => clearInterval(id);
+  }, [startMs, totalHours]);
+
+  const pct = (hoursLeft / totalHours) * 100;
+  const color = pct > 50 ? '#22c55e' : pct > 25 ? '#f59e0b' : '#ef4444';
+  const h = Math.floor(hoursLeft);
+  const m = Math.round((hoursLeft - h) * 60);
+
+  return (
+    <div style={{
+      position: 'absolute', top: 10, right: 10, zIndex: 1000,
+      background: 'rgba(0,0,0,0.78)', backdropFilter: 'blur(8px)',
+      color: 'white', padding: '7px 13px', borderRadius: 14,
+      fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center',
+      gap: 7, boxShadow: '0 2px 14px rgba(0,0,0,0.4)',
+      border: `1.5px solid ${color}44`,
+    }}>
+      <span style={{ fontSize: 16 }}>{ORGAN_EMOJI[organType] || '🫀'}</span>
+      <span style={{ color }}>
+        {h}h {m}m left
+      </span>
+      <span style={{ color: '#888', fontSize: 10, fontWeight: 400 }}>
+        / {totalHours}h limit
+      </span>
+    </div>
+  );
+};
+
+// ── Recenter FAB (bottom-right of map) — only appears after user pans ──
+const RecenterFAB = ({ displayPos }) => {
+  const map = useMap();
+  const [panned, setPanned] = useState(false);
+
+  useEffect(() => {
+    const onDrag = () => setPanned(true);
+    map.on('dragstart', onDrag);
+    return () => map.off('dragstart', onDrag);
+  }, [map]);
+
+  if (!panned) return null;
+
+  return (
+    <div
+      title="Re-center on ambulance"
+      onClick={() => { map.panTo(displayPos, { animate: true, duration: 0.8 }); setPanned(false); }}
+      style={{
+        position: 'absolute', bottom: 24, right: 10, zIndex: 1000,
+        width: 40, height: 40, borderRadius: '50%',
+        background: 'white', boxShadow: '0 2px 12px rgba(0,0,0,0.3)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        cursor: 'pointer', border: '2px solid #e2e8f0',
+        transition: 'transform 0.15s',
+      }}
+      onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.08)'}
+      onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'}
+    >
+      <Navigation size={18} color="#2563eb" />
+    </div>
+  );
+};
 
 // Custom Leaflet Icons with high-resolution vector styling
 const createCustomIcon = (svgString, color = '#2563eb', size = 36) => {
@@ -84,7 +170,7 @@ const MapRecenter = ({ center }) => {
   return null;
 };
 
-const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, originHospitalData, destHospitalData }) => {
+const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, originHospitalData, destHospitalData, organType = 'KIDNEY', missionStartedAt }) => {
   const { isDayMode } = useTheme();
   const sim = useSimulatorContext();
 
@@ -164,6 +250,14 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
 
   const tileUrl = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 
+  // Pre-compute traffic segments to avoid IIFE inside JSX
+  const mapThird = remainingPath && remainingPath.length > 1
+    ? Math.max(1, Math.floor(remainingPath.length / 3))
+    : 0;
+  const mapSeg1 = mapThird > 0 ? remainingPath.slice(0, mapThird + 1) : [];
+  const mapSeg2 = mapThird > 0 ? remainingPath.slice(mapThird, 2 * mapThird + 1) : [];
+  const mapSeg3 = mapThird > 0 ? remainingPath.slice(2 * mapThird) : [];
+
   // Fit map to the full route (origin ↔ destination midpoint)
   const defaultCenter = [
     (originHosp.lat + destHosp.lat) / 2,
@@ -185,6 +279,10 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
           📡 GPS Signal Lost — Showing base location (SSIPMT Raipur)
         </div>
       )}
+
+      {/* Organ viability countdown — top-right */}
+      <ViabilityOverlay organType={organType} missionStartedAt={missionStartedAt} />
+
       <style>{`
         .map-tiles-dark {
           filter: invert(100%) hue-rotate(180deg) brightness(85%) contrast(95%);
@@ -194,7 +292,7 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
         center={defaultCenter} 
         zoom={6}
         scrollWheelZoom={true} 
-        style={{ width: '100%', height: '100%', minHeight: '480px' }}
+        style={{ width: '100%', height: '100%', minHeight: '480px', paddingBottom: '0px' }}
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -204,6 +302,9 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
         />
 
         <MapRecenter center={displayPos} />
+
+        {/* Recenter FAB — appears after manual pan */}
+        <RecenterFAB displayPos={displayPos} />
 
         {/* Origin Hospital Marker */}
         <Marker position={originCoords} icon={hospitalIcon}>
@@ -225,7 +326,7 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
           </Popup>
         </Marker>
 
-        {/* Leg 1: Traveled Route (Origin -> Current Live Position) */}
+        {/* Leg 1: Traveled Route — solid blue */}
         {traveledPath && traveledPath.length > 1 && (
           <Polyline 
             positions={traveledPath} 
@@ -235,16 +336,10 @@ const InteractiveLiveMap = ({ originName, destinationName, liveTelemetry, origin
           />
         )}
 
-        {/* Leg 2: Remaining Route (Current Live Position -> Destination) */}
-        {remainingPath && remainingPath.length > 1 && (
-          <Polyline 
-            positions={remainingPath} 
-            color="#8b5cf6" 
-            weight={4} 
-            opacity={0.7} 
-            dashArray="6 8"
-          />
-        )}
+        {/* Leg 2: Remaining Route — 3-segment traffic colors (green→amber→red) */}
+        {mapSeg1.length > 1 && <Polyline positions={mapSeg1} color="#22c55e" weight={4} opacity={0.85} />}
+        {mapSeg2.length > 1 && <Polyline positions={mapSeg2} color="#f59e0b" weight={4} opacity={0.85} />}
+        {mapSeg3.length > 1 && <Polyline positions={mapSeg3} color="#ef4444" weight={4} opacity={0.85} />}
 
         {/* Smooth 60 FPS Animated Live Ambulance Marker */}
         <Marker position={displayPos} icon={createAmbulanceIcon(bearing)}>

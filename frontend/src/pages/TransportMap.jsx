@@ -43,6 +43,58 @@ const makeBoxIcon = (status) => {
   });
 };
 
+/* Rotating top-down ambulance icon — rotates to match bearing */
+const makeAmbulanceIcon = (bearing = 0, status) => {
+  const col = status === 'CRITICAL' ? '#f87171' : status === 'WARNING' ? '#fbbf24' : '#22d3a0';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+    <g transform="rotate(${bearing}, 22, 22)">
+      <!-- Pulsing glow ring -->
+      <circle cx="22" cy="22" r="20" fill="${col}" opacity="0.12">
+        <animate attributeName="r" values="16;21;16" dur="2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="0.18;0.04;0.18" dur="2s" repeatCount="indefinite"/>
+      </circle>
+      <!-- Ambulance body (top-down) -->
+      <rect x="13" y="8" width="18" height="28" rx="4" fill="${col}" stroke="white" stroke-width="2"/>
+      <!-- Direction arrow at top -->
+      <polygon points="22,4 17,12 27,12" fill="white" opacity="0.9"/>
+      <!-- Red cross -->
+      <rect x="19.5" y="16" width="5" height="12" rx="1" fill="white"/>
+      <rect x="15.5" y="20" width="13" height="4" rx="1" fill="white"/>
+      <!-- Wheels -->
+      <rect x="10" y="12" width="4" height="6" rx="1.5" fill="#1e293b"/>
+      <rect x="30" y="12" width="4" height="6" rx="1.5" fill="#1e293b"/>
+      <rect x="10" y="26" width="4" height="6" rx="1.5" fill="#1e293b"/>
+      <rect x="30" y="26" width="4" height="6" rx="1.5" fill="#1e293b"/>
+    </g>
+  </svg>`;
+  return new L.DivIcon({
+    html: svg,
+    className: '',
+    iconSize:   [44, 44],
+    iconAnchor: [22, 22],
+  });
+};
+
+/* Inline haversine for ETA calculation */
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lng2 - lng1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const computePathKm = (path) => {
+  let d = 0;
+  for (let i = 1; i < path.length; i++) {
+    d += haversineKm(path[i - 1][0], path[i - 1][1], path[i][0], path[i][1]);
+  }
+  return d;
+};
+
 const HospitalIcon = (color) => new L.DivIcon({
   html: `<div style="width:14px;height:14px;border-radius:3px;background:${color};border:2px solid white;box-shadow:0 0 8px ${color};"></div>`,
   className: '',
@@ -457,6 +509,7 @@ const TransportMap = () => {
   // Smooth Live 3-Point Route Pipeline
   const {
     displayPos,
+    bearing,
     traveledPath,
     remainingPath,
   } = useLiveRoutePipeline({
@@ -467,6 +520,18 @@ const TransportMap = () => {
   });
 
   // ─── Render: Loading ───
+  // Pre-compute traffic segments and ETA for use in JSX (avoids IIFE in JSX)
+  const remThird = remainingPath && remainingPath.length > 1
+    ? Math.max(1, Math.floor(remainingPath.length / 3))
+    : 0;
+  const remSeg1 = remThird > 0 ? remainingPath.slice(0, remThird + 1) : [];
+  const remSeg2 = remThird > 0 ? remainingPath.slice(remThird, 2 * remThird + 1) : [];
+  const remSeg3 = remThird > 0 ? remainingPath.slice(2 * remThird) : [];
+
+  const etaDistKm = remainingPath && remainingPath.length > 1 ? computePathKm(remainingPath) : 0;
+  const etaMin    = etaDistKm > 0 ? Math.max(1, Math.round((etaDistKm / 60) * 60)) : 0;
+  const etaDestName = dest?.name || safeStr(mission?.destinationHospital, 'Destination');
+
   if (loading) {
     return (
       <div className={styles.page} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -568,6 +633,7 @@ const TransportMap = () => {
               <p>Create a transport mission from the <strong>Data Entry Hub</strong> or the <strong>IoT Simulator</strong> page, then come back here to track it live.</p>
             </div>
           ) : (
+            <>
             <MapContainer
               center={[currentLocation.lat, currentLocation.lng]}
               zoom={5}
@@ -583,7 +649,7 @@ const TransportMap = () => {
               {/* Auto-fit bounds */}
               <MapBounds points={boundsPoints} />
 
-              {/* Leg 1: Traveled Path (Origin -> Current Live Position) */}
+              {/* Leg 1: Traveled Path — solid teal */}
               {traveledPath && traveledPath.length > 1 && (
                 <Polyline
                   positions={traveledPath}
@@ -593,16 +659,10 @@ const TransportMap = () => {
                 />
               )}
 
-              {/* Leg 2: Remaining Path (Current Live Position -> Destination) */}
-              {remainingPath && remainingPath.length > 1 && (
-                <Polyline
-                  positions={remainingPath}
-                  color="#8b5cf6"
-                  weight={3}
-                  opacity={0.6}
-                  dashArray="6,10"
-                />
-              )}
+              {/* Leg 2: Remaining Path — 3-segment traffic colors (green→amber→red) */}
+              {remSeg1.length > 1 && <Polyline positions={remSeg1} color="#22c55e" weight={3} opacity={0.75} />}
+              {remSeg2.length > 1 && <Polyline positions={remSeg2} color="#f59e0b" weight={3} opacity={0.75} />}
+              {remSeg3.length > 1 && <Polyline positions={remSeg3} color="#ef4444" weight={3} opacity={0.75} />}
 
               {/* Origin marker */}
               {origin && (
@@ -618,8 +678,8 @@ const TransportMap = () => {
                 </Marker>
               )}
 
-              {/* Moving box live marker (60 FPS interpolated) */}
-              <Marker position={displayPos} icon={makeBoxIcon(health.status)}>
+              {/* Moving box live marker — rotating ambulance (60 FPS interpolated) */}
+              <Marker position={displayPos} icon={makeAmbulanceIcon(bearing, health.status)}>
                 <Popup>
                   <strong>{safeStr(mission.boxId?.deviceId || mission.boxId, mission.missionId)}</strong><br />
                   Temp: {telemetry.temperature}°C<br />
@@ -639,6 +699,30 @@ const TransportMap = () => {
                 />
               )}
             </MapContainer>
+
+            {/* ── ETA Bar — absolute overlay at top of map ── */}
+            {mission && etaDistKm > 0 && (
+              <div style={{
+                position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
+                zIndex: 500, background: 'rgba(0,0,0,0.78)', backdropFilter: 'blur(10px)',
+                color: 'white', padding: '8px 20px', borderRadius: 24,
+                fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center',
+                gap: 10, boxShadow: '0 4px 20px rgba(0,0,0,0.5)', whiteSpace: 'nowrap',
+                border: '1px solid rgba(255,255,255,0.12)',
+                pointerEvents: 'none',
+              }}>
+                <Navigation size={15} style={{ color: '#22d3a0', flexShrink: 0 }} />
+                <span style={{ color: '#22d3a0' }}>{etaMin} min</span>
+                <span style={{ color: '#94a3b8', fontWeight: 400, fontSize: 11 }}>→</span>
+                <span style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {etaDestName}
+                </span>
+                <span style={{ color: '#64748b', fontWeight: 400, fontSize: 11 }}>
+                  {etaDistKm.toFixed(1)} km
+                </span>
+              </div>
+            )}
+            </>
           )}
 
           {/* Simulator toggle button — always visible at bottom-left */}

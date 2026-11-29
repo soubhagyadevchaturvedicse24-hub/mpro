@@ -150,13 +150,17 @@ export const useLiveRoutePipeline = ({
   const [traveledPath, setTraveledPath]   = useState([]);
   const [remainingPath, setRemainingPath] = useState([]);
 
-  // Dynamically update the 2-leg route polylines
+  // OSRM route cache — keyed by "origLat,origLng,destLat,destLng"
+  const routeCacheRef = useRef(null);   // array of [lat, lng] points
+  const routeKeyRef   = useRef('');     // cache key
+
+  // Dynamically update the 2-leg route polylines using real OSRM roads
   const updateRouteLegs = useCallback(async () => {
     const orig = safeOrigin.current;
     const dest = safeDest.current;
     const cur  = displayPos;
 
-    // Simple robust straight/interpolated path builder
+    // Fallback: simple straight-line interpolation
     const buildLegPoints = (from, to, steps = 15) => {
       const points = [];
       for (let i = 0; i <= steps; i++) {
@@ -168,11 +172,68 @@ export const useLiveRoutePipeline = ({
       return points;
     };
 
-    // Leg 1: Origin -> Current Position
-    const leg1 = buildLegPoints([orig.lat, orig.lng], cur);
-    // Leg 2: Current Position -> Destination
-    const leg2 = buildLegPoints(cur, [dest.lat, dest.lng]);
+    // Inline haversine to find closest route point to current position
+    const haversineKm = (lat1, lng1, lat2, lng2) => {
+      const R = 6371;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lng2 - lng1) * Math.PI / 180;
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
 
+    try {
+      // Build cache key from origin + destination
+      const cacheKey = `${orig.lat.toFixed(5)},${orig.lng.toFixed(5)},${dest.lat.toFixed(5)},${dest.lng.toFixed(5)}`;
+
+      // Fetch OSRM route only when origin/destination changes (not on every GPS ping)
+      if (cacheKey !== routeKeyRef.current || !routeCacheRef.current) {
+        const url = `https://router.project-osrm.org/route/v1/driving/${orig.lng},${orig.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson`;
+        const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+
+        if (data.routes && data.routes[0]?.geometry?.coordinates?.length > 0) {
+          // OSRM returns [lng, lat] — convert to Leaflet [lat, lng]
+          routeCacheRef.current = data.routes[0].geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          routeKeyRef.current   = cacheKey;
+        } else {
+          // OSRM returned empty/invalid — fall back to straight line
+          routeCacheRef.current = null;
+          routeKeyRef.current   = '';
+        }
+      }
+
+      if (routeCacheRef.current && routeCacheRef.current.length > 1) {
+        const route = routeCacheRef.current;
+
+        // Find the index on the route closest to current display position
+        let closestIdx = 0;
+        let minDist = Infinity;
+        for (let i = 0; i < route.length; i++) {
+          const d = haversineKm(cur[0], cur[1], route[i][0], route[i][1]);
+          if (d < minDist) {
+            minDist = d;
+            closestIdx = i;
+          }
+        }
+
+        // Leg 1: traveled (origin → closest point) — solid blue
+        const leg1 = route.slice(0, closestIdx + 1);
+        // Leg 2: remaining (closest point → destination) — traffic-colored
+        const leg2 = route.slice(closestIdx);
+
+        setTraveledPath(leg1.length > 1 ? leg1 : [[orig.lat, orig.lng], cur]);
+        setRemainingPath(leg2.length > 1 ? leg2 : [cur, [dest.lat, dest.lng]]);
+        return;
+      }
+    } catch {
+      // Network / OSRM failure — fall through to straight-line fallback silently
+    }
+
+    // Straight-line fallback
+    const leg1 = buildLegPoints([orig.lat, orig.lng], cur);
+    const leg2 = buildLegPoints(cur, [dest.lat, dest.lng]);
     setTraveledPath(leg1);
     setRemainingPath(leg2);
   }, [displayPos]);
