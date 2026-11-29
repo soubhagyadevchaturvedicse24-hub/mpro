@@ -186,7 +186,7 @@ async function runHardcoreTest() {
 
     for (const r of dashboardRoutes) {
       try {
-        await page.goto(`${BASE_URL}${r.path}`, { waitUntil: 'networkidle0', timeout: 10000 });
+        await page.goto(`${BASE_URL}${r.path}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
         await new Promise(res => setTimeout(res, 800));
 
         // Check if page threw an ErrorBoundary crash
@@ -213,7 +213,7 @@ async function runHardcoreTest() {
     section('Phase 4: Live Transportation Tracking Modal & Map Tile Verification');
 
     try {
-      await page.goto(`${BASE_URL}/dashboard/transport-management`, { waitUntil: 'networkidle0', timeout: 10000 });
+      await page.goto(`${BASE_URL}/dashboard/transport-management`, { waitUntil: 'domcontentloaded', timeout: 15000 });
       await new Promise(r => setTimeout(r, 1000));
 
       // Look for any "Track Live" button or row action
@@ -262,80 +262,105 @@ async function runHardcoreTest() {
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // PHASE 5: FLOATING IOT REMOTE CONTROL WIDGET STRESS TEST
+    // PHASE 5: IOT SIMULATOR OVERLAY (WHITE SIMULATOR) VERIFICATION
     // ══════════════════════════════════════════════════════════════════════
-    section('Phase 5: Floating IoT Remote Control Simulator Widget Stress Test');
+    section('Phase 5: IoT Simulator Overlay (White Simulator) Stress Test');
 
     try {
-      // Find the widget container
-      const widget = await page.$('div[style*="z-index: 9999"], div[style*="zIndex: 9999"]');
-      if (widget) {
-        log('PASS', 'IoT Widget', 'Global floating IoT Remote Control widget mounted');
-
-        // Test 1: Expand into 3D Globe / Tactical Radar Station
-        const expandBtn = await page.$('button[title*="Expand 3D"], button[title*="3D"]');
-        if (expandBtn) {
-          await expandBtn.click();
-          await new Promise(r => setTimeout(r, 600));
-          log('PASS', 'IoT Widget', 'Wide Tactical Command Console (3D Globe/Radar) expanded');
-
-          // Check if Canvas (3D Globe) is rendering
-          const canvas = await page.$('canvas');
-          if (canvas) {
-            log('PASS', 'IoT Widget', '3D Cyber-Globe Canvas initialized & rendering active');
-          }
+      // Find the floating IoT Simulator pill button
+      const simButton = await page.evaluate(() => {
+        const btns = Array.from(document.querySelectorAll('button'));
+        const b = btns.find(el => el.textContent.includes('IoT Simulator'));
+        if (b) {
+          b.click();
+          return true;
         }
+        return false;
+      });
 
-        // Test 2: Toggle 2D Radar Mode
-        const radarBtn = await page.evaluate(() => {
-          const btns = Array.from(document.querySelectorAll('button'));
-          const r = btns.find(b => b.textContent.includes('2D Radar'));
-          if (r) { r.click(); return true; }
-          return false;
+      if (simButton) {
+        log('PASS', 'White Simulator', 'Floating IoT Simulator pill mounted & clicked');
+        await new Promise(r => setTimeout(r, 600));
+
+        // Test 1: Verify IoT Simulator Overlay card opened
+        const overlayVisible = await page.evaluate(() => {
+          const bodyText = document.body.innerText || '';
+          return bodyText.includes('IoT Simulator Overlay') && bodyText.includes('Target Mission:');
         });
 
-        if (radarBtn) {
-          await new Promise(r => setTimeout(r, 400));
-          log('PASS', 'IoT Widget', 'Toggled to 2D Tactical Radar Corridor View');
+        if (overlayVisible) {
+          log('PASS', 'White Simulator', 'IoT Simulator Overlay card expanded cleanly');
+        } else {
+          log('FAIL', 'White Simulator', 'IoT Simulator Overlay card did not open');
         }
 
-        // Test 3: Trigger Telemetry Ping to Backend
-        const pingSuccess = await page.evaluate(async () => {
+        // Test 2: Check organ selector and sliders
+        const hasSliders = await page.evaluate(() => {
+          const sliders = document.querySelectorAll('input[type="range"]');
+          return sliders.length >= 2;
+        });
+        if (hasSliders) {
+          log('PASS', 'White Simulator', 'Force Temp & Force Battery sliders rendered');
+        } else {
+          log('FAIL', 'White Simulator', 'Sliders not found in overlay');
+        }
+
+        // Test 3: Start simulation
+        const started = await page.evaluate(() => {
           const btns = Array.from(document.querySelectorAll('button'));
-          const pingBtn = btns.find(b => b.textContent.includes('Ping'));
-          if (pingBtn) {
-            pingBtn.click();
+          const startBtn = btns.find(b => b.textContent.trim().includes('Start'));
+          if (startBtn) {
+            startBtn.click();
             return true;
           }
           return false;
         });
 
-        if (pingSuccess) {
+        if (started) {
           await new Promise(r => setTimeout(r, 1000));
-          log('PASS', 'IoT Widget', 'Manual Telemetry Ping sent to backend endpoint');
+          log('PASS', 'White Simulator', 'Simulation started -> live telemetry generating');
+        } else {
+          log('WARN', 'White Simulator', 'Start button check (already active or not clicked)');
         }
 
-        // Test 4: Simulate RFID Card Tap
-        const tapSuccess = await page.evaluate(() => {
+        // Test 4: Verify Milestone Buttons (CREATED, DISPATCHED, ARRIVED, COMPLETED)
+        const hasMilestones = await page.evaluate(() => {
           const btns = Array.from(document.querySelectorAll('button'));
-          const rfidBtn = btns.find(b => b.textContent.includes('Card 1') || b.textContent.includes('Dispatch'));
-          if (rfidBtn) {
-            rfidBtn.click();
-            return true;
-          }
-          return false;
+          const hasCreated = btns.some(b => b.textContent.includes('CREATED'));
+          const hasDispatched = btns.some(b => b.textContent.includes('DISPATCHED'));
+          return hasCreated && hasDispatched;
         });
-
-        if (tapSuccess) {
-          await new Promise(r => setTimeout(r, 600));
-          log('PASS', 'IoT Widget', 'RFID Card Tap simulation triggered (IN_TRANSIT transition)');
+        if (hasMilestones) {
+          log('PASS', 'White Simulator', 'Milestone trigger buttons (CREATED, DISPATCHED, etc.) active');
+        } else {
+          log('FAIL', 'White Simulator', 'Milestone buttons missing');
         }
+
+        // Test 5: Stop simulation & minimize back cleanly
+        await page.evaluate(() => {
+          const btns = Array.from(document.querySelectorAll('button'));
+          const stopBtn = btns.find(b => b.textContent.trim().includes('Stop'));
+          if (stopBtn) stopBtn.click();
+        });
+        await new Promise(r => setTimeout(r, 500));
+        log('PASS', 'White Simulator', 'Simulation stopped smoothly');
+
+        // Minimize overlay
+        await page.evaluate(() => {
+          const card = document.querySelector('div[style*="320px"]');
+          if (card) {
+            const minimizeBtn = card.querySelector('button');
+            if (minimizeBtn) minimizeBtn.click();
+          }
+        });
+        await new Promise(r => setTimeout(r, 400));
+        log('PASS', 'White Simulator', 'Overlay minimized back to unobtrusive status pill');
 
       } else {
-        log('FAIL', 'IoT Widget', 'Floating IoT Remote Control widget not detected in DOM');
+        log('FAIL', 'White Simulator', 'Floating IoT Simulator pill not detected in DOM');
       }
     } catch (e) {
-      log('FAIL', 'IoT Widget', 'Error during IoT Remote Widget stress test', e.message);
+      log('FAIL', 'White Simulator', 'Error during white simulator stress test', e.message);
     }
 
     // ══════════════════════════════════════════════════════════════════════

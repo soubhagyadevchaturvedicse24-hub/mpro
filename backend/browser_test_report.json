@@ -1,6 +1,6 @@
 {
-  "timestamp": "2026-11-24T12:31:48.570Z",
-  "pass": 27,
+  "timestamp": "2026-11-29T04:07:11.607Z",
+  "pass": 29,
   "fail": 0,
   "results": [
     {
@@ -8,198 +8,214 @@
       "name": "Landing page renders with active content & medical telemetry loader",
       "status": "PASS",
       "note": "Title: frontend",
-      "timestamp": "2026-11-24T12:31:05.415Z"
+      "timestamp": "2026-11-29T04:06:44.520Z"
     },
     {
       "category": "Public Status",
       "name": "Hospital application tracker loads cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:06.548Z"
+      "timestamp": "2026-11-29T04:06:45.613Z"
     },
     {
       "category": "Hospital Reg",
       "name": "Hospital multi-step registration form loads",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:07.671Z"
+      "timestamp": "2026-11-29T04:06:46.862Z"
     },
     {
       "category": "Hospital Login",
       "name": "AIIMS login successful -> redirected to dashboard",
       "status": "PASS",
       "note": "http://localhost:5173/dashboard/overview",
-      "timestamp": "2026-11-24T12:31:11.634Z"
+      "timestamp": "2026-11-29T04:06:51.326Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Hospital Overview rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:14.255Z"
+      "timestamp": "2026-11-29T04:06:52.246Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Transport Mgmt Board rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:16.169Z"
+      "timestamp": "2026-11-29T04:06:53.229Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Transport Corridor Map rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:20.109Z"
+      "timestamp": "2026-11-29T04:06:54.256Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Hospital Registry Profile rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:22.003Z"
+      "timestamp": "2026-11-29T04:06:55.182Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Admin Approvals Queue rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:23.934Z"
+      "timestamp": "2026-11-29T04:06:56.104Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Committee Clearance rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:25.954Z"
+      "timestamp": "2026-11-29T04:06:57.032Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Transport Analytics rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:28.260Z"
+      "timestamp": "2026-11-29T04:06:57.983Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Data Entry Hub rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:30.190Z"
+      "timestamp": "2026-11-29T04:06:59.144Z"
     },
     {
       "category": "Dashboard Page",
       "name": "System Diagnostics & Health rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:32.198Z"
+      "timestamp": "2026-11-29T04:07:00.034Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Blockchain Ledger Audit rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:35.267Z"
+      "timestamp": "2026-11-29T04:07:01.029Z"
     },
     {
       "category": "Dashboard Page",
       "name": "Tamper & Incidents Log rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:37.190Z"
+      "timestamp": "2026-11-29T04:07:01.916Z"
     },
     {
       "category": "Dashboard Page",
       "name": "IoT Telemetry Simulator rendered cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:39.247Z"
+      "timestamp": "2026-11-29T04:07:02.816Z"
     },
     {
       "category": "Live Modal",
       "name": "Live tracking modal opened successfully (Jeevan Setu)",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:42.988Z"
+      "timestamp": "2026-11-29T04:07:06.219Z"
+    },
+    {
+      "category": "Live Modal Map",
+      "name": "Leaflet interactive map rendered inside modal",
+      "status": "PASS",
+      "note": "",
+      "timestamp": "2026-11-29T04:07:06.283Z"
     },
     {
       "category": "Watermark Check",
       "name": "ZERO Carto watermark detected! Clean OpenStreetMap tiles active",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:43.009Z"
+      "timestamp": "2026-11-29T04:07:06.298Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "Global floating IoT Remote Control widget mounted",
+      "category": "White Simulator",
+      "name": "Floating IoT Simulator pill mounted & clicked",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:43.529Z"
+      "timestamp": "2026-11-29T04:07:06.837Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "Wide Tactical Command Console (3D Globe/Radar) expanded",
+      "category": "White Simulator",
+      "name": "IoT Simulator Overlay card expanded cleanly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:44.205Z"
+      "timestamp": "2026-11-29T04:07:07.452Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "3D Cyber-Globe Canvas initialized & rendering active",
+      "category": "White Simulator",
+      "name": "Force Temp & Force Battery sliders rendered",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:44.211Z"
+      "timestamp": "2026-11-29T04:07:07.464Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "Toggled to 2D Tactical Radar Corridor View",
+      "category": "White Simulator",
+      "name": "Simulation started -> live telemetry generating",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:44.641Z"
+      "timestamp": "2026-11-29T04:07:08.516Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "Manual Telemetry Ping sent to backend endpoint",
+      "category": "White Simulator",
+      "name": "Milestone trigger buttons (CREATED, DISPATCHED, etc.) active",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:45.667Z"
+      "timestamp": "2026-11-29T04:07:08.528Z"
     },
     {
-      "category": "IoT Widget",
-      "name": "RFID Card Tap simulation triggered (IN_TRANSIT transition)",
+      "category": "White Simulator",
+      "name": "Simulation stopped smoothly",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:46.309Z"
+      "timestamp": "2026-11-29T04:07:09.052Z"
+    },
+    {
+      "category": "White Simulator",
+      "name": "Overlay minimized back to unobtrusive status pill",
+      "status": "PASS",
+      "note": "",
+      "timestamp": "2026-11-29T04:07:09.524Z"
     },
     {
       "category": "Crash Check",
       "name": "ZERO unhandled page runtime errors across all tested pages!",
       "status": "PASS",
       "note": "",
-      "timestamp": "2026-11-24T12:31:46.310Z"
+      "timestamp": "2026-11-29T04:07:09.524Z"
     },
     {
       "category": "Console Check",
-      "name": "6 non-fatal console log notice(s) captured",
+      "name": "8 non-fatal console log notice(s) captured",
       "status": "WARN",
       "note": "",
-      "timestamp": "2026-11-24T12:31:46.310Z"
+      "timestamp": "2026-11-29T04:07:09.524Z"
     },
     {
       "category": "404 Resilience",
       "name": "Unknown URL handled gracefully without white-screen crash",
       "status": "PASS",
       "note": "http://localhost:5173/",
-      "timestamp": "2026-11-24T12:31:48.035Z"
+      "timestamp": "2026-11-29T04:07:11.104Z"
     }
   ],
   "unhandledErrors": [],
   "consoleNotices": [
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
     "Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but",
     "Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but",
-    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
-    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
-    "Failed to load resource: the server responded with a status of 403 (Forbidden)",
-    "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    "Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but",
+    "Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but"
   ]
 }
