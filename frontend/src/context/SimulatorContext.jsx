@@ -223,13 +223,19 @@ export const SimulatorProvider = ({ children }) => {
     } catch(e) {}
   }, [cfg.interval, addLog]);
 
+  const lastCtxKeyRef = useRef('');
   const setMissionContext = useCallback((missionId, organType, boxId) => {
     if (!missionId) return;
+    const boxStr = typeof boxId === 'object' ? (boxId?.deviceId || boxId?.boxId || boxId?._id) : boxId;
+    const key = `${missionId}|${organType || ''}|${boxStr || ''}`;
+    if (lastCtxKeyRef.current === key) return;
+    lastCtxKeyRef.current = key;
+
     setCfg(prev => ({
       ...prev,
       missionId,
       ...(organType ? { organType } : {}),
-      ...(boxId ? { boxId } : {}),
+      ...(boxStr ? { boxId: boxStr } : {}),
     }));
     addLog('info', `Linked simulator to Mission: ${missionId}`);
   }, [addLog]);

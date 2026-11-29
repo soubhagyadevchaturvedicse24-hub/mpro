@@ -1,163 +1,343 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { Navigation } from 'lucide-react';
 import { useSimulatorContext } from '../../../context/SimulatorContext';
-import { getHospitalByName } from '../../../data/hospitals';
-import { useLiveRoutePipeline } from '../../../hooks/useLiveRoutePipeline';
+import { getHospitalByName, getCityCoordinates } from '../../../data/hospitals';
+import { useLiveRoutePipeline, haversineDistanceKm, isValidLatLng } from '../../../hooks/useLiveRoutePipeline';
 
-// ─── Organ cold-ischemia hours ─────────────────────────────────────────────────
+// ─── Organ cold-ischemia hours (mirrors backend organDefaults.js) ──────────────
 const ORGAN_HOURS = { KIDNEY: 36, LIVER: 12, HEART: 6, LUNGS: 8, PANCREAS: 18, CORNEA: 336 };
 const ORGAN_EMOJI = { KIDNEY: '🫘', LIVER: '🫀', HEART: '❤️', LUNGS: '🫁', PANCREAS: '🧬', CORNEA: '👁️' };
 
-// ─── Uber-style hospital label marker ─────────────────────────────────────────
-const createHospitalLabelIcon = (name, color = '#22c55e') => L.divIcon({
-  className: '',
-  html: `
-    <div style="display:flex;flex-direction:column;align-items:center;white-space:nowrap;">
-      <div style="
-        background:${color};
-        color:white;
-        font-size:11px;
-        font-weight:800;
-        font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-        padding:5px 10px;
-        border-radius:8px;
-        box-shadow:0 3px 12px rgba(0,0,0,0.25);
-        white-space:nowrap;
-        max-width:180px;
-        overflow:hidden;
-        text-overflow:ellipsis;
-        letter-spacing:-0.01em;
-      ">${name.length > 22 ? name.slice(0, 22) + '…' : name}</div>
-      <div style="
-        width:0;height:0;
-        border-left:7px solid transparent;
-        border-right:7px solid transparent;
-        border-top:8px solid ${color};
-        margin-top:-1px;
-      "></div>
-      <div style="
-        width:14px;height:14px;border-radius:50%;
-        background:${color};border:3px solid white;
-        box-shadow:0 2px 8px rgba(0,0,0,0.3);
-        margin-top:2px;
-      "></div>
-    </div>`,
-  iconSize: [1, 1],
-  iconAnchor: [90, 54],
-  popupAnchor: [0, -58],
-});
+// ─── Optional API-Keyed Map Provider Resolver (Zero-API-Key Esri Light Default) ──
+const resolveTileConfig = () => {
+  const customUrl  = import.meta.env.VITE_MAP_TILE_URL;
+  const mapboxTok  = import.meta.env.VITE_MAPBOX_TOKEN;
+  const stadiaKey  = import.meta.env.VITE_STADIA_API_KEY;
+  const cartoKey   = import.meta.env.VITE_CARTO_API_KEY;
 
-// ─── Rotating ambulance marker ─────────────────────────────────────────────────
-const createAmbulanceIcon = (bearing = 0) => L.divIcon({
-  className: '',
-  html: `
-    <div style="position:relative;width:50px;height:50px;">
-      <span style="
-        position:absolute;inset:0;border-radius:50%;
-        background:rgba(37,99,235,0.3);
-        animation:ping 1.8s cubic-bezier(0,0,0.2,1) infinite;
-      "></span>
-      <div style="
-        position:relative;width:50px;height:50px;
-        background:white;border:3px solid #2563eb;border-radius:50%;
-        display:flex;align-items:center;justify-content:center;
-        box-shadow:0 4px 20px rgba(37,99,235,0.45);
-        transform:rotate(${bearing}deg);
-        transition:transform 0.4s ease-out;
-      ">
-        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"
-          fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10 10H6"/>
-          <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/>
-          <path d="M19 18h2a1 1 0 0 0 1-1v-3.28a1 1 0 0 0-.3-.7l-4.2-4.2a1 1 0 0 0-.7-.3H14"/>
-          <circle cx="7" cy="18" r="2"/>
-          <circle cx="17" cy="18" r="2"/>
-        </svg>
-      </div>
-    </div>`,
-  iconSize: [50, 50],
-  iconAnchor: [25, 25],
-});
-
-// ─── Recenter FAB ──────────────────────────────────────────────────────────────
-const RecenterFAB = ({ displayPos }) => {
-  const map = useMap();
-  const [panned, setPanned] = useState(false);
-  useEffect(() => {
-    const onDrag = () => setPanned(true);
-    map.on('dragstart', onDrag);
-    return () => map.off('dragstart', onDrag);
-  }, [map]);
-  if (!panned) return null;
-  return (
-    <div
-      title="Re-center on ambulance"
-      onClick={() => { map.panTo(displayPos, { animate: true, duration: 0.8 }); setPanned(false); }}
-      style={{
-        position: 'absolute', bottom: 24, right: 12, zIndex: 1000,
-        width: 42, height: 42, borderRadius: '50%',
-        background: 'white', boxShadow: '0 2px 14px rgba(0,0,0,0.22)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        cursor: 'pointer', border: '2px solid #e2e8f0',
-      }}
-    >
-      <Navigation size={18} color="#2563eb" />
-    </div>
-  );
+  if (customUrl) {
+    return { baseUrl: customUrl, refUrl: null, attribution: '&copy; OpenStreetMap contributors', maxNativeZoom: 19 };
+  }
+  if (mapboxTok) {
+    return {
+      baseUrl: `https://api.mapbox.com/styles/v1/mapbox/light-v11/tiles/256/{z}/{x}/{y}@2x?access_token=${mapboxTok}`,
+      refUrl: null,
+      attribution: '&copy; Mapbox &copy; OpenStreetMap',
+      maxNativeZoom: 19,
+    };
+  }
+  if (stadiaKey) {
+    return {
+      baseUrl: `https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png?api_key=${stadiaKey}`,
+      refUrl: null,
+      attribution: '&copy; Stadia Maps &copy; OpenStreetMap',
+      maxNativeZoom: 19,
+    };
+  }
+  if (cartoKey) {
+    return {
+      baseUrl: `https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?api_key=${cartoKey}`,
+      refUrl: null,
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+      maxNativeZoom: 19,
+    };
+  }
+  // Free, Zero-API-Key Uber-style Light Gray Canvas + Subtle Road/Place Labels
+  return {
+    baseUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    refUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri, HERE, Garmin, OpenStreetMap contributors',
+    maxNativeZoom: 16,
+  };
 };
 
-// ─── Auto pan to displayPos ────────────────────────────────────────────────────
-const MapRecenter = ({ center }) => {
-  const map = useMap();
-  useEffect(() => {
-    if (center && center[0] && center[1]) {
-      map.panTo(center, { animate: true, duration: 1.0 });
-    }
-  }, [center, map]);
+// ─── In-memory & localStorage Nominatim geocoding cache (Zero API Key) ─────────
+const geocodeCache = new Map();
+const extractCityHint = (text = '') => {
+  const cities = [
+    'new delhi', 'delhi', 'gurugram', 'gurgaon', 'noida', 'faridabad', 'ghaziabad',
+    'mumbai', 'pune', 'bengaluru', 'bangalore', 'chennai', 'hyderabad',
+    'kolkata', 'ranchi', 'ahmedabad', 'raipur', 'bhilai', 'durg', 'bilaspur',
+  ];
+  const lower = String(text).toLowerCase();
+  for (const c of cities) {
+    if (lower.includes(c)) return c;
+  }
+  return '';
+};
+
+const lookupHospitalByFuzzyName = (name) => {
+  if (!name) return null;
+  const direct = getHospitalByName(name);
+  if (direct?.lat && direct?.lng) return direct;
+
+  // Strip trailing city tokens e.g. "Max Super Speciality Hospital Delhi" -> "Max Super Speciality Hospital"
+  const stripped = String(name)
+    .replace(/\b(new delhi|delhi|mumbai|bengaluru|bangalore|chennai|raipur|bhilai)\b/gi, '')
+    .trim();
+  if (stripped && stripped.length >= 4) {
+    const partial = getHospitalByName(stripped);
+    if (partial?.lat && partial?.lng) return partial;
+  }
   return null;
 };
 
-// ─── Viability countdown overlay ───────────────────────────────────────────────
+// ─── Uber-style Hospital Callout Markers (0,0 exact coordinate anchor!) ────────
+const createOriginPinIcon = (name) => {
+  const safeName = String(name || 'Origin').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const shortName = safeName.length > 26 ? `${safeName.slice(0, 26)}…` : safeName;
+  return L.divIcon({
+    className: '',
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -14],
+    html: `
+      <div style="position:relative;width:0;height:0;pointer-events:auto;">
+        <div style="
+          position:absolute;left:-10px;top:-10px;
+          width:20px;height:20px;border-radius:50%;
+          background:#16a34a;border:3.5px solid white;
+          box-shadow:0 3px 10px rgba(22,163,74,0.45);
+          display:flex;align-items:center;justify-content:center;
+        ">
+          <div style="width:6px;height:6px;border-radius:50%;background:white;"></div>
+        </div>
+        <div style="
+          position:absolute;right:16px;top:-15px;
+          background:white;color:#0f172a;
+          font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+          font-size:11px;font-weight:700;
+          padding:5px 11px;border-radius:10px;
+          border:1px solid #e2e8f0;
+          box-shadow:0 4px 16px rgba(15,23,42,0.12);
+          white-space:nowrap;letter-spacing:-0.01em;
+        ">${shortName}</div>
+      </div>`,
+  });
+};
+
+const createDestinationPinIcon = (name) => {
+  const safeName = String(name || 'Destination').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const shortName = safeName.length > 26 ? `${safeName.slice(0, 26)}…` : safeName;
+  return L.divIcon({
+    className: '',
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -34],
+    html: `
+      <div style="position:relative;width:0;height:0;pointer-events:auto;">
+        <!-- Exact anchor dot on the road -->
+        <div style="
+          position:absolute;left:-5px;top:-5px;
+          width:10px;height:10px;border-radius:50%;
+          background:white;border:2.5px solid #0f172a;
+          box-shadow:0 2px 6px rgba(0,0,0,0.3);
+        "></div>
+        <!-- Red pin stem + badge head -->
+        <div style="
+          position:absolute;left:-1px;top:-22px;
+          width:2px;height:17px;background:#dc2626;
+        "></div>
+        <div style="
+          position:absolute;left:-13px;top:-42px;
+          width:26px;height:26px;border-radius:50% 50% 50% 4px;
+          transform:rotate(-45deg);
+          background:#dc2626;border:2.5px solid white;
+          box-shadow:0 4px 12px rgba(220,38,38,0.4);
+          display:flex;align-items:center;justify-content:center;
+        ">
+          <div style="width:8px;height:8px;border-radius:2px;background:white;transform:rotate(45deg);"></div>
+        </div>
+        <!-- Crisp white floating label card -->
+        <div style="
+          position:absolute;left:18px;top:-42px;
+          background:white;color:#0f172a;
+          font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+          font-size:11px;font-weight:700;
+          padding:6px 12px;border-radius:10px;
+          border:1px solid #e2e8f0;
+          box-shadow:0 4px 16px rgba(15,23,42,0.14);
+          white-space:nowrap;letter-spacing:-0.01em;
+        ">${shortName}</div>
+      </div>`,
+  });
+};
+
+// ─── Sleek Top-Down Rotating Ambulance SVG (Matches Screenshot 2) ───────────────
+const createAmbulanceIcon = (bearing = 0) => L.divIcon({
+  className: '',
+  iconSize: [44, 44],
+  iconAnchor: [22, 22],
+  html: `
+    <div style="position:relative;width:44px;height:44px;display:flex;align-items:center;justify-content:center;">
+      <span style="
+        position:absolute;inset:2px;border-radius:50%;
+        background:rgba(37,99,235,0.22);
+        animation:uberPing 2s cubic-bezier(0,0,0.2,1) infinite;
+      "></span>
+      <div style="
+        position:relative;width:36px;height:36px;
+        display:flex;align-items:center;justify-content:center;
+        transform:rotate(${bearing}deg);
+        transition:transform 0.35s ease-out;
+        filter:drop-shadow(0 4px 8px rgba(15,23,42,0.35));
+      ">
+        <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 36 36">
+          <!-- Vehicle shadow/body -->
+          <rect x="9" y="3" width="18" height="30" rx="5" fill="#ffffff" stroke="#1e293b" stroke-width="1.6"/>
+          <!-- Windshield -->
+          <path d="M11.5 11.5 C11.5 9.2, 24.5 9.2, 24.5 11.5 L23.5 15 L12.5 15 Z" fill="#1e293b"/>
+          <!-- Rear window -->
+          <rect x="12.5" y="27.5" width="11" height="2.8" rx="1" fill="#334155"/>
+          <!-- Roof light bar (emergency blue/red) -->
+          <rect x="13" y="15.8" width="4.8" height="2" rx="0.8" fill="#2563eb"/>
+          <rect x="18.2" y="15.8" width="4.8" height="2" rx="0.8" fill="#ef4444"/>
+          <!-- Medical cross on roof -->
+          <rect x="16.8" y="19.3" width="2.4" height="6.4" rx="0.5" fill="#ef4444"/>
+          <rect x="14.8" y="21.3" width="6.4" height="2.4" rx="0.5" fill="#ef4444"/>
+          <!-- Side mirrors -->
+          <rect x="6.5" y="10.5" width="2.5" height="3.5" rx="1" fill="#475569"/>
+          <rect x="27" y="10.5" width="2.5" height="3.5" rx="1" fill="#475569"/>
+        </svg>
+      </div>
+    </div>`,
+});
+
+// ─── Uber Route Auto-Framing & Recenter Controller ─────────────────────────────
+const MapViewportController = ({ fullRoute, originCoords, destCoords, displayPos }) => {
+  const map = useMap();
+  const [panned, setPanned] = useState(false);
+  const lastFittedKeyRef = useRef('');
+  const isProgrammaticMoveRef = useRef(false);
+
+  const fitFullRoute = useCallback((duration = 0.8) => {
+    const pts = (fullRoute && fullRoute.length > 1)
+      ? [...fullRoute, originCoords, destCoords]
+      : [originCoords, destCoords];
+    const valid = pts.filter(p => p && isValidLatLng(p[0], p[1]));
+    if (valid.length === 0) return;
+
+    isProgrammaticMoveRef.current = true;
+    if (valid.length === 1) {
+      map.setView(valid[0], 14, { animate: true, duration });
+    } else {
+      const bounds = L.latLngBounds(valid);
+      map.fitBounds(bounds, {
+        paddingTopLeft: [125, 68],
+        paddingBottomRight: [155, 62],
+        maxZoom: 15,
+        animate: true,
+        duration,
+      });
+    }
+    setTimeout(() => { isProgrammaticMoveRef.current = false; }, 950);
+  }, [map, fullRoute, originCoords, destCoords]);
+
+  // Mark manual user pan/drag so camera never fights user exploration
+  useEffect(() => {
+    const markUserInteraction = () => {
+      if (!isProgrammaticMoveRef.current) {
+        setPanned(true);
+      }
+    };
+    map.on('dragstart', markUserInteraction);
+    map.on('zoomstart', markUserInteraction);
+    return () => {
+      map.off('dragstart', markUserInteraction);
+      map.off('zoomstart', markUserInteraction);
+    };
+  }, [map]);
+
+  // Fit bounds when route geometry first arrives or changes
+  useEffect(() => {
+    const key = `${originCoords[0].toFixed(4)},${originCoords[1].toFixed(4)}-${destCoords[0].toFixed(4)},${destCoords[1].toFixed(4)}-${fullRoute?.length || 0}`;
+    if (!panned && key !== lastFittedKeyRef.current) {
+      lastFittedKeyRef.current = key;
+      fitFullRoute(0.85);
+    }
+  }, [originCoords, destCoords, fullRoute, panned, fitFullRoute]);
+
+  // Smoothly keep moving vehicle inside view when actively moving
+  useEffect(() => {
+    if (panned || !displayPos || !isValidLatLng(displayPos[0], displayPos[1])) return;
+    try {
+      const safeInner = map.getBounds().pad(-0.18);
+      if (!safeInner.contains(displayPos)) {
+        isProgrammaticMoveRef.current = true;
+        map.panTo(displayPos, { animate: true, duration: 0.7 });
+        setTimeout(() => { isProgrammaticMoveRef.current = false; }, 750);
+      }
+    } catch {
+      // ignore if map not ready
+    }
+  }, [displayPos, panned, map]);
+
+  if (!panned) return null;
+
+  return (
+    <button
+      type="button"
+      title="Re-center route & ambulance"
+      onClick={() => {
+        setPanned(false);
+        fitFullRoute(0.75);
+      }}
+      style={{
+        position: 'absolute', bottom: 18, right: 14, zIndex: 1000,
+        width: 42, height: 42, borderRadius: '50%',
+        background: 'white', boxShadow: '0 4px 16px rgba(15,23,42,0.18)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        cursor: 'pointer', border: '1px solid #e2e8f0',
+      }}
+    >
+      <Navigation size={18} color="#2563eb" />
+    </button>
+  );
+};
+
+// ─── Clean White Organ Viability Countdown Pill (Top-Right) ────────────────────
 const ViabilityOverlay = ({ organType = 'KIDNEY', missionStartedAt }) => {
   const totalHours = ORGAN_HOURS[organType] || 36;
-  const startMs    = missionStartedAt ? new Date(missionStartedAt).getTime() : Date.now();
+  const startMs    = missionStartedAt ? new Date(missionStartedAt).getTime() : NaN;
+  const validStartMs = Number.isFinite(startMs) ? startMs : Date.now();
 
-  const computeLeft = () => Math.max(totalHours - (Date.now() - startMs) / 3_600_000, 0);
-  const [hoursLeft, setHoursLeft] = useState(computeLeft);
+  const [hoursLeft, setHoursLeft] = useState(() =>
+    Math.max(totalHours - (Date.now() - validStartMs) / 3_600_000, 0)
+  );
 
   useEffect(() => {
-    const computeLeftFn = () => Math.max(totalHours - (Date.now() - startMs) / 3_600_000, 0);
-    const id = setInterval(() => setHoursLeft(computeLeftFn()), 60_000);
+    const compute = () => Math.max(totalHours - (Date.now() - validStartMs) / 3_600_000, 0);
+    setHoursLeft(compute());
+    const id = setInterval(() => setHoursLeft(compute()), 60_000);
     return () => clearInterval(id);
-  }, [startMs, totalHours]);
+  }, [validStartMs, totalHours]);
 
   const pct   = (hoursLeft / totalHours) * 100;
   const color = pct > 50 ? '#16a34a' : pct > 25 ? '#d97706' : '#dc2626';
-  const h = Math.floor(hoursLeft);
-  const m = Math.round((hoursLeft - h) * 60);
+  const totalMins = Math.max(0, Math.round(hoursLeft * 60));
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
 
   return (
     <div style={{
-      position: 'absolute', top: 10, right: 10, zIndex: 500,
-      background: 'rgba(15,23,42,0.85)', backdropFilter: 'blur(8px)',
-      color: 'white', padding: '7px 14px', borderRadius: 12,
-      fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8,
-      boxShadow: '0 2px 16px rgba(0,0,0,0.3)', border: `1.5px solid ${color}55`,
+      position: 'absolute', top: 12, right: 12, zIndex: 550,
+      background: 'rgba(255,255,255,0.95)', backdropFilter: 'blur(8px)',
+      color: '#0f172a', padding: '6px 12px', borderRadius: 12,
+      fontSize: 11.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6,
+      boxShadow: '0 4px 14px rgba(15,23,42,0.12)', border: '1px solid #e2e8f0',
       fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
     }}>
-      <span style={{ fontSize: 16 }}>{ORGAN_EMOJI[organType] || '🫀'}</span>
+      <span style={{ fontSize: 14 }}>{ORGAN_EMOJI[organType] || '🫀'}</span>
+      <span style={{ width: 7, height: 7, borderRadius: '50%', background: color, display: 'inline-block' }} />
       <span style={{ color }}>{h}h {m}m left</span>
-      <span style={{ color: '#64748b', fontSize: 10, fontWeight: 400 }}>/ {totalHours}h limit</span>
+      <span style={{ color: '#94a3b8', fontSize: 10, fontWeight: 500 }}>/ {totalHours}h</span>
     </div>
   );
 };
 
-// ─── ETA pill on the ambulance marker ─────────────────────────────────────────
-// Rendered as a Leaflet DivOverlay via Tooltip inside Marker Popup is noisy,
-// so we render it as a plain absolute-positioned div over the map.
-// We track the ambulance lat/lng → pixel conversion via useMap().
+// ─── Floating Blue ETA Pill beside Ambulance ───────────────────────────────────
 const EtaPill = ({ displayPos, etaMin, map }) => {
   const [point, setPoint] = useState(null);
 
@@ -165,196 +345,442 @@ const EtaPill = ({ displayPos, etaMin, map }) => {
     if (!map || !displayPos) return;
     const updatePoint = () => {
       try {
-        const p = map.latLngToContainerPoint(displayPos);
-        setPoint(p);
-      } catch {}
+        setPoint(map.latLngToContainerPoint(displayPos));
+      } catch {
+        // ignore if projection unavailable
+      }
     };
     updatePoint();
-    map.on('move zoom viewreset', updatePoint);
-    return () => map.off('move zoom viewreset', updatePoint);
+    map.on('move zoom viewreset zoomanim moveend zoomend', updatePoint);
+    return () => {
+      map.off('move zoom viewreset zoomanim moveend zoomend', updatePoint);
+    };
   }, [map, displayPos]);
 
   if (!point || etaMin <= 0) return null;
+  const label = etaMin >= 60 ? `${Math.floor(etaMin / 60)}h ${etaMin % 60}m left` : `${etaMin} min left`;
+
   return (
     <div style={{
       position: 'absolute',
-      left: point.x + 28,
-      top: point.y - 18,
+      left: point.x + 24,
+      top: point.y - 14,
       zIndex: 600,
-      background: '#1d4ed8',
+      background: '#2563eb',
       color: 'white',
       fontSize: 11,
       fontWeight: 700,
-      padding: '4px 10px',
+      padding: '4px 11px',
       borderRadius: 20,
-      boxShadow: '0 2px 10px rgba(29,78,216,0.5)',
+      boxShadow: '0 4px 12px rgba(37,99,235,0.45)',
       whiteSpace: 'nowrap',
       pointerEvents: 'none',
       fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
     }}>
-      {etaMin} min left
+      {label}
     </div>
   );
 };
 
-// Map inner component that can access map instance
-const MapInner = ({ displayPos, traveledPath, remainingPath, originCoords, destCoords,
-  originHosp, destHosp, bearing, gpsUnavailable, hasSimTelemetry, rawLivePos, etaMin }) => {
+// ─── Map Inner Layer with Uber Reveal Animation + Traffic Polylines ────────────
+const MapInner = ({
+  displayPos, fullRoute, traveledPath, remainingPath, originCoords, destCoords,
+  originHosp, destHosp, bearing, gpsUnavailable, hasSimTelemetry, rawLivePos, etaMin, routeKey,
+}) => {
   const map = useMap();
   const [mapReady, setMapReady] = useState(false);
+
+  // Uber-style progressive route reveal animation (Origin -> Destination)
+  const [revealRatio, setRevealRatio] = useState(1);
+  const animatedKeyRef = useRef('');
 
   useEffect(() => {
     setMapReady(true);
   }, []);
 
-  // Traffic segments
-  const remThird = remainingPath && remainingPath.length > 1
-    ? Math.max(1, Math.floor(remainingPath.length / 3)) : 0;
-  const remSeg1 = remThird > 0 ? remainingPath.slice(0, remThird + 1) : [];
-  const remSeg2 = remThird > 0 ? remainingPath.slice(remThird, 2 * remThird + 1) : [];
-  const remSeg3 = remThird > 0 ? remainingPath.slice(2 * remThird) : [];
+  useEffect(() => {
+    if (!routeKey || animatedKeyRef.current === routeKey) return;
+    animatedKeyRef.current = routeKey;
 
-  const originLabelIcon = createHospitalLabelIcon(originHosp.name, '#16a34a', true);
-  const destLabelIcon   = createHospitalLabelIcon(destHosp.name, '#dc2626', false);
-  const ambulanceIcon   = createAmbulanceIcon(bearing);
+    setRevealRatio(0);
+    const startTime = performance.now();
+    const duration = 750; // smooth 0.75s Uber route draw Origin -> Destination
+
+    const iv = setInterval(() => {
+      const t = Math.min(1, (performance.now() - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setRevealRatio(eased);
+      if (t >= 1) {
+        clearInterval(iv);
+      }
+    }, 16);
+
+    const guardTimer = setTimeout(() => setRevealRatio(1), duration + 80);
+    return () => {
+      clearInterval(iv);
+      clearTimeout(guardTimer);
+    };
+  }, [routeKey]);
+
+  // Slice remainingPath dynamically during the initial reveal animation
+  const animatedRemaining = (() => {
+    if (!remainingPath || remainingPath.length < 2) return [];
+    if (revealRatio >= 0.999) return remainingPath;
+    const maxIdx = Math.max(2, Math.ceil(remainingPath.length * revealRatio));
+    return remainingPath.slice(0, maxIdx);
+  })();
+
+  // Uber traffic style: main cobalt-blue route + final approach traffic highlights
+  const remLen = animatedRemaining.length;
+  const splitA = remLen > 3 ? Math.max(2, Math.floor(remLen * 0.55)) : remLen;
+  const splitB = remLen > 4 ? Math.max(splitA, Math.floor(remLen * 0.80)) : remLen;
+  const remClearSeg   = remLen > 1 ? animatedRemaining.slice(0, splitA + 1) : [];
+  const remAmberSeg   = splitB > splitA ? animatedRemaining.slice(splitA, splitB + 1) : [];
+  const remTrafficSeg = remLen > splitB + 1 ? animatedRemaining.slice(splitB) : [];
+
+  const originPinIcon = createOriginPinIcon(originHosp.name);
+  const destPinIcon   = createDestinationPinIcon(destHosp.name);
+  const ambulanceIcon = createAmbulanceIcon(bearing);
 
   return (
     <>
-      <MapRecenter center={displayPos} />
-      <RecenterFAB displayPos={displayPos} />
+      <MapViewportController
+        fullRoute={fullRoute}
+        originCoords={originCoords}
+        destCoords={destCoords}
+        displayPos={displayPos}
+      />
 
-      {/* Origin labeled marker */}
-      <Marker position={originCoords} icon={originLabelIcon}>
+      {/* Origin labeled pin */}
+      <Marker position={originCoords} icon={originPinIcon}>
         <Popup><strong>{originHosp.name}</strong><br />Dispatch Origin</Popup>
       </Marker>
 
-      {/* Destination labeled marker */}
-      <Marker position={destCoords} icon={destLabelIcon}>
-        <Popup><strong>{destHosp.name}</strong><br />Destination</Popup>
+      {/* Destination labeled pin */}
+      <Marker position={destCoords} icon={destPinIcon}>
+        <Popup><strong>{destHosp.name}</strong><br />Destination Hospital</Popup>
       </Marker>
 
-      {/* Leg 1: Traveled — thick blue solid */}
-      {traveledPath && traveledPath.length > 1 && (
-        <Polyline positions={traveledPath} color="#2563eb" weight={6} opacity={1} />
+      {/* Soft blue glow halo under active route (Screenshot 2 signature look) */}
+      {animatedRemaining.length > 1 && (
+        <Polyline
+          positions={animatedRemaining}
+          pathOptions={{ color: '#60a5fa', weight: 12, opacity: 0.28, lineCap: 'round', lineJoin: 'round' }}
+        />
       )}
 
-      {/* Leg 2: Remaining — 3-segment traffic colors */}
-      {remSeg1.length > 1 && <Polyline positions={remSeg1} color="#22c55e" weight={5} opacity={0.9} />}
-      {remSeg2.length > 1 && <Polyline positions={remSeg2} color="#f59e0b" weight={5} opacity={0.9} />}
-      {remSeg3.length > 1 && <Polyline positions={remSeg3} color="#ef4444" weight={5} opacity={0.9} />}
+      {/* Leg 1: Traveled route (solid deep cobalt blue) */}
+      {traveledPath && traveledPath.length > 1 && (
+        <Polyline
+          positions={traveledPath}
+          pathOptions={{ color: '#1d4ed8', weight: 5, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }}
+        />
+      )}
 
-      {/* Ambulance live marker */}
-      <Marker position={displayPos} icon={ambulanceIcon}>
+      {/* Leg 2: Main clear path (vivid blue + flowing light pulse) */}
+      {remClearSeg.length > 1 && (
+        <>
+          <Polyline
+            positions={remClearSeg}
+            pathOptions={{ color: '#2563eb', weight: 5, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }}
+          />
+          <Polyline
+            positions={remClearSeg}
+            pathOptions={{
+              color: '#93c5fd',
+              weight: 3,
+              opacity: 0.85,
+              dashArray: '10, 18',
+              lineCap: 'round',
+              className: 'uber-route-pulse',
+            }}
+          />
+        </>
+      )}
+
+      {/* Mid-route caution segment (amber over dark casing) */}
+      {remAmberSeg.length > 1 && (
+        <>
+          <Polyline positions={remAmberSeg} pathOptions={{ color: '#1e293b', weight: 7, opacity: 0.75, lineCap: 'round' }} />
+          <Polyline positions={remAmberSeg} pathOptions={{ color: '#f59e0b', weight: 4.5, opacity: 0.95, lineCap: 'round' }} />
+        </>
+      )}
+
+      {/* Final approach congestion segment (red over dark casing, matching Screenshot 2) */}
+      {remTrafficSeg.length > 1 && (
+        <>
+          <Polyline positions={remTrafficSeg} pathOptions={{ color: '#1e293b', weight: 7, opacity: 0.85, lineCap: 'round' }} />
+          <Polyline positions={remTrafficSeg} pathOptions={{ color: '#ef4444', weight: 4.5, opacity: 0.98, lineCap: 'round' }} />
+        </>
+      )}
+
+      {/* Smooth 60 FPS animated top-down ambulance marker */}
+      <Marker position={displayPos} icon={ambulanceIcon} zIndexOffset={400}>
         <Popup closeButton={false}>
-          <div style={{ fontFamily: '-apple-system,sans-serif', fontSize: 12, minWidth: 160 }}>
-            <strong style={{ fontSize: 13 }}>🚑 Live Transport</strong><br />
-            <span style={{ color: gpsUnavailable ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
-              {gpsUnavailable ? '📡 GPS Unavailable' : hasSimTelemetry ? '🔵 Simulator Active' : '🟢 Live GPS'}
+          <div style={{ fontFamily: '-apple-system,sans-serif', fontSize: 12, minWidth: 165 }}>
+            <strong style={{ fontSize: 13 }}>🚑 Live Organ Transport</strong><br />
+            <span style={{ color: gpsUnavailable ? '#64748b' : '#16a34a', fontWeight: 700 }}>
+              {gpsUnavailable ? '⏳ Awaiting Live GPS' : hasSimTelemetry ? '🔵 Simulator Active' : '🟢 Live GPS Active'}
             </span><br />
             <span style={{ color: '#6b7280' }}>
               {displayPos[0].toFixed(5)}° N, {displayPos[1].toFixed(5)}° E
             </span><br />
-            <span>🌡 {rawLivePos?.temperature || 4.0}°C</span>
+            <span>🌡 {rawLivePos?.temperature ?? 4.0}°C</span>
           </div>
         </Popup>
       </Marker>
 
-      {/* ETA pill floating next to ambulance */}
+      {/* Floating blue ETA pill beside ambulance */}
       {mapReady && <EtaPill displayPos={displayPos} etaMin={etaMin} map={map} />}
     </>
   );
 };
 
-// ─── Main component ────────────────────────────────────────────────────────────
+// ─── Main InteractiveLiveMap Component ─────────────────────────────────────────
 const InteractiveLiveMap = ({
-  originName, destinationName, liveTelemetry,
-  originHospitalData, destHospitalData,
-  organType = 'KIDNEY', missionStartedAt,
+  originName,
+  destinationName,
+  originAddress,
+  destinationAddress,
+  liveTelemetry,
+  originHospitalData,
+  destHospitalData,
+  organType = 'KIDNEY',
+  missionStartedAt,
+  onRouteMetrics,
 }) => {
   const sim = useSimulatorContext();
+  const tileConfig = resolveTileConfig();
 
-  const resolveHospital = (hospitalData, name) => {
+  // Base synchronous coordinate resolver
+  const resolveHospitalSync = useCallback((hospitalData, name, addrStr) => {
     if (hospitalData?.geoLocation?.coordinates?.length === 2) {
       const [lng, lat] = hospitalData.geoLocation.coordinates;
-      if (lat && lng && !(lat === 0 && lng === 0))
-        return { lat, lng, name: hospitalData.name || name || 'Hospital', address: typeof hospitalData.address === 'string' ? hospitalData.address : '' };
+      if (isValidLatLng(lat, lng)) {
+        return { lat: Number(lat), lng: Number(lng), name: hospitalData.name || name || 'Origin Hospital', exact: true };
+      }
     }
-    if (hospitalData?.lat && hospitalData?.lng)
-      return { lat: hospitalData.lat, lng: hospitalData.lng, name: hospitalData.name || name || 'Hospital', address: '' };
-    const found = getHospitalByName(name);
-    if (found?.lat && found?.lng) return found;
-    return { lat: 20.5937, lng: 78.9629, name: name || 'Hospital' };
-  };
+    if (hospitalData && isValidLatLng(hospitalData.lat, hospitalData.lng)) {
+      return { lat: Number(hospitalData.lat), lng: Number(hospitalData.lng), name: hospitalData.name || name || 'Hospital', exact: true };
+    }
+    const found = lookupHospitalByFuzzyName(name);
+    if (found && isValidLatLng(found.lat, found.lng)) {
+      return { ...found, name: found.name || name, exact: true };
+    }
+    const cityHint = extractCityHint(addrStr || name);
+    if (cityHint) {
+      const cityCoords = getCityCoordinates(cityHint);
+      return { lat: cityCoords.lat, lng: cityCoords.lng, name: name || 'Hospital', exact: false };
+    }
+    return { lat: 20.5937, lng: 78.9629, name: name || 'Hospital', exact: false };
+  }, []);
 
-  const originHosp = resolveHospital(originHospitalData, originName);
-  const destHosp   = resolveHospital(destHospitalData, destinationName);
+  const syncOrigin = resolveHospitalSync(originHospitalData, originName, originAddress);
+  const syncDest   = resolveHospitalSync(destHospitalData, destinationName, destinationAddress);
 
-  const hasLiveTelemetry = !!(liveTelemetry?.lat && liveTelemetry?.lng);
-  const hasSimTelemetry  = !!(sim?.telemetry?.lat && sim?.telemetry?.lng && sim?.running);
+  const [geocodedOrigin, setGeocodedOrigin] = useState(null);
+  const [geocodedDest, setGeocodedDest]     = useState(null);
+
+  // Async Nominatim fallback ONLY if exact DB/registry coords weren't found
+  useEffect(() => {
+    let active = true;
+    const geocodeAddress = async (name, addrStr, setter) => {
+      const query = [name, addrStr].filter(Boolean).join(', ');
+      if (!query || query.length < 4) return;
+
+      if (geocodeCache.has(query)) {
+        if (active) setter(geocodeCache.get(query));
+        return;
+      }
+      const lsKey = `geo_v1_${query.toLowerCase().slice(0, 80)}`;
+      try {
+        const saved = localStorage.getItem(lsKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (isValidLatLng(parsed?.lat, parsed?.lng)) {
+            geocodeCache.set(query, parsed);
+            if (active) setter(parsed);
+            return;
+          }
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+
+      try {
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(query)}`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        const items = await res.json();
+        if (Array.isArray(items) && items[0]?.lat && items[0]?.lon) {
+          const coord = { lat: Number(items[0].lat), lng: Number(items[0].lon), name, exact: true };
+          geocodeCache.set(query, coord);
+          try { localStorage.setItem(lsKey, JSON.stringify(coord)); } catch { /* ignore */ }
+          if (active) setter(coord);
+          return;
+        }
+      } catch {
+        // silent fallback to sync city coords
+      }
+      if (active) setter(null);
+    };
+
+    if (!syncOrigin.exact) {
+      geocodeAddress(originName, originAddress, setGeocodedOrigin);
+    } else {
+      setGeocodedOrigin(null);
+    }
+    if (!syncDest.exact) {
+      geocodeAddress(destinationName, destinationAddress, setGeocodedDest);
+    } else {
+      setGeocodedDest(null);
+    }
+    return () => { active = false; };
+  }, [originName, destinationName, originAddress, destinationAddress, syncOrigin.exact, syncDest.exact]);
+
+  const originHosp = geocodedOrigin || syncOrigin;
+  const destHosp   = geocodedDest || syncDest;
+
+  // GPS source priority:
+  // 1. Live ESP32 hardware telemetry
+  // 2. Active IoT Simulator telemetry
+  // 3. Dispatch origin hospital (keeps route & vehicle together on standby!)
+  const hasLiveTelemetry = !!(liveTelemetry && isValidLatLng(liveTelemetry.lat, liveTelemetry.lng));
+  const hasSimTelemetry  = !!(sim?.telemetry && isValidLatLng(sim.telemetry.lat, sim.telemetry.lng) && sim?.running);
   const gpsUnavailable   = !hasLiveTelemetry && !hasSimTelemetry;
 
-  const SSIPMT_RAIPUR = { lat: 21.1348, lng: 81.6686 };
-  const rawLivePos = hasLiveTelemetry ? liveTelemetry : hasSimTelemetry ? sim.telemetry : SSIPMT_RAIPUR;
+  const rawLivePos = hasLiveTelemetry
+    ? liveTelemetry
+    : hasSimTelemetry
+      ? sim.telemetry
+      : { lat: originHosp.lat, lng: originHosp.lng };
 
-  const { displayPos, bearing, traveledPath, remainingPath, originCoords, destCoords } =
-    useLiveRoutePipeline({ origin: originHosp, destination: destHosp, rawLivePos, lerpDuration: 2000 });
+  const {
+    displayPos,
+    bearing,
+    fullRoute,
+    traveledPath,
+    remainingPath,
+    routeMetrics,
+    originCoords,
+    destCoords,
+  } = useLiveRoutePipeline({
+    origin: originHosp,
+    destination: destHosp,
+    rawLivePos,
+    lerpDuration: 2000,
+  });
 
-  // ETA from remaining path distance (60 km/h avg)
-  const haversineKm = (lat1, lng1, lat2, lng2) => {
-    const R = 6371, dLat = (lat2 - lat1) * Math.PI / 180, dLon = (lng2 - lng1) * Math.PI / 180;
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  };
-  const pathKm = remainingPath && remainingPath.length > 1
-    ? remainingPath.reduce((d, p, i) => i === 0 ? 0 : d + haversineKm(remainingPath[i - 1][0], remainingPath[i - 1][1], p[0], p[1]), 0)
-    : 0;
-  const etaMin = pathKm > 0 ? Math.max(1, Math.round((pathKm / 60) * 60)) : 0;
+  // Notify parent modal of live OSRM distance & ETA
+  useEffect(() => {
+    if (onRouteMetrics && routeMetrics?.remainingMin > 0) {
+      onRouteMetrics(routeMetrics);
+    }
+  }, [onRouteMetrics, routeMetrics]);
+
+  const fallbackKm = haversineDistanceKm(originCoords[0], originCoords[1], destCoords[0], destCoords[1]);
+  const etaMin = routeMetrics?.remainingMin > 0
+    ? routeMetrics.remainingMin
+    : Math.max(1, Math.round((fallbackKm / 45) * 60));
 
   const defaultCenter = [(originHosp.lat + destHosp.lat) / 2, (originHosp.lng + destHosp.lng) / 2];
 
   return (
-    <div style={{ width: '100%', height: '100%', minHeight: 480, position: 'relative' }}>
-      {/* GPS lost banner */}
-      {gpsUnavailable && (
-        <div style={{
-          position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
-          zIndex: 500, background: 'rgba(220,38,38,0.9)', color: 'white',
-          padding: '5px 14px', borderRadius: 20, fontSize: 11, fontWeight: 700,
-          display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
-          boxShadow: '0 2px 12px rgba(0,0,0,0.25)', backdropFilter: 'blur(4px)',
-        }}>
-          <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#fca5a5', display: 'inline-block' }} />
-          📡 GPS Signal Lost — Showing base location
-        </div>
-      )}
+    <div className="uber-live-map-root" style={{ width: '100%', height: '100%', minHeight: 490, position: 'relative', background: '#f1f5f9' }}>
+      {/* Subtle bottom-left status indicator — zero clash with top route or viability badge */}
+      <div style={{
+        position: 'absolute', bottom: 14, left: 12, zIndex: 550,
+        background: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(8px)',
+        color: '#334155', padding: '5px 12px', borderRadius: 20,
+        fontSize: 11, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6,
+        boxShadow: '0 2px 10px rgba(15,23,42,0.12)', border: '1px solid #e2e8f0',
+        fontFamily: '-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif',
+      }}>
+        <span style={{
+          width: 7, height: 7, borderRadius: '50%',
+          background: gpsUnavailable ? '#f59e0b' : hasSimTelemetry ? '#2563eb' : '#16a34a',
+          display: 'inline-block',
+        }} />
+        {gpsUnavailable ? 'Awaiting Live GPS · At Origin' : hasSimTelemetry ? 'Simulator GPS Active' : 'Live GPS Tracking'}
+      </div>
 
-      {/* Organ viability */}
+      {/* Organ viability countdown pill — top-right */}
       <ViabilityOverlay organType={organType} missionStartedAt={missionStartedAt} />
 
       <style>{`
-        .leaflet-container { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important; }
-        @keyframes ping {
-          0%, 100% { transform: scale(1); opacity: 0.4; }
-          50% { transform: scale(1.6); opacity: 0; }
+        .uber-live-map-root .leaflet-container {
+          font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+          background: #eef2f6 !important;
+        }
+        .uber-live-map-root .leaflet-control-zoom {
+          border: 1px solid #e2e8f0 !important;
+          border-radius: 12px !important;
+          overflow: hidden;
+          box-shadow: 0 4px 14px rgba(15,23,42,0.12) !important;
+        }
+        .uber-live-map-root .leaflet-control-zoom a {
+          width: 34px !important;
+          height: 34px !important;
+          line-height: 34px !important;
+          color: #1e293b !important;
+          background: rgba(255,255,255,0.96) !important;
+          font-weight: 700 !important;
+          border-color: #f1f5f9 !important;
+        }
+        .uber-live-map-root .leaflet-control-zoom a:hover {
+          background: #f8fafc !important;
+          color: #2563eb !important;
+        }
+        .uber-live-map-root .leaflet-popup-content-wrapper,
+        .uber-live-map-root .leaflet-popup-tip {
+          background: #ffffff !important;
+          color: #0f172a !important;
+          border: 1px solid #e2e8f0 !important;
+          box-shadow: 0 8px 24px rgba(15,23,42,0.14) !important;
+          border-radius: 12px !important;
+        }
+        .uber-route-pulse {
+          animation: uberDashFlow 1.6s linear infinite;
+        }
+        @keyframes uberDashFlow {
+          from { stroke-dashoffset: 56; }
+          to   { stroke-dashoffset: 0; }
+        }
+        @keyframes uberPing {
+          0%   { transform: scale(0.95); opacity: 0.45; }
+          70%  { transform: scale(1.65); opacity: 0; }
+          100% { transform: scale(1.65); opacity: 0; }
         }
       `}</style>
 
       <MapContainer
         center={defaultCenter}
-        zoom={6}
+        zoom={12}
         scrollWheelZoom={true}
         zoomControl={true}
-        style={{ width: '100%', height: '100%', minHeight: 480 }}
+        style={{ width: '100%', height: '100%', minHeight: 490 }}
       >
-        {/* Light Uber-style tiles — Carto Positron (clean, no dark colours) */}
+        {/* Crisp Uber-style Light Gray Base Tiles (Zero API key required) */}
         <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-          url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+          attribution={tileConfig.attribution}
+          url={tileConfig.baseUrl}
+          maxNativeZoom={tileConfig.maxNativeZoom}
           maxZoom={19}
         />
+        {/* Optional subtle street & district reference labels */}
+        {tileConfig.refUrl && (
+          <TileLayer
+            url={tileConfig.refUrl}
+            maxNativeZoom={tileConfig.maxNativeZoom}
+            maxZoom={19}
+            opacity={0.72}
+          />
+        )}
 
         <MapInner
           displayPos={displayPos}
+          fullRoute={fullRoute}
           traveledPath={traveledPath}
           remainingPath={remainingPath}
           originCoords={originCoords}
@@ -366,6 +792,7 @@ const InteractiveLiveMap = ({
           hasSimTelemetry={hasSimTelemetry}
           rawLivePos={rawLivePos}
           etaMin={etaMin}
+          routeKey={routeMetrics?.routeKey || ''}
         />
       </MapContainer>
     </div>
